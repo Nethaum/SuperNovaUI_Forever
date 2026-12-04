@@ -4,7 +4,7 @@
 
 WoW Forever only (interface 16001). The Retail version is a separate addon called **SuperNovaUI**, with its own saved variables.
 
-![Options panel](https://media.forgecdn.net/attachments/2263/138/forever_016_en-us-png.png)
+![Options panel](https://media.forgecdn.net/attachments/description/1815111/description_848a6d53-a1b4-46ed-8dc1-10a40fa5cf5c.png)
 
 Type `/snui` to open the options panel.
 
@@ -126,7 +126,7 @@ MIT. See `LICENSE` inside each addon folder.
 
 Somente WoW Forever (interface 16001). A versão Retail é um addon separado, chamado **SuperNovaUI**, com configurações próprias.
 
-![Painel de opções](https://media.forgecdn.net/attachments/2263/139/forever_016_pt-br-png.png)
+![Painel de opções](https://media.forgecdn.net/attachments/description/1815111/description_944efa5a-3f8d-4f42-bf32-467094d3fdd0.png)
 
 Digite `/snui` para abrir o painel de opções.
 
