@@ -23,109 +23,142 @@ function SN:ColoredStatus(status)
     return Hex(STATUS_COLORS[status] or W.colors.muted) .. self:GetStatusText(status) .. "|r"
 end
 
-local function RenderOption(flow, moduleName, option)
-    local parent = flow.parent
-    local text = SN:Loc(option.text)
-
-    if option.type == "header" then
-        flow:Header(text)
-    elseif option.type == "text" then
-        flow:Text(text, W.colors.muted)
-    elseif option.type == "toggle" then
-        local check = W.Check(parent, text, function()
-            return SN:GetOption(moduleName, option.key) == true
-        end, function(value)
-            SN:SetOption(moduleName, option.key, value)
-        end)
-        if option.desc then
-            check.tooltip = function()
-                return text, { SN:Loc(option.desc) }
-            end
-        end
-
-        flow:Add(check, 22, option.desc and 2 or 10)
-
-        if option.desc then
-            flow:Text(SN:Loc(option.desc), W.colors.muted, "GameFontDisableSmall", 26)
-        end
-    elseif option.type == "choice" then
-        flow:Text(text)
-        local values = {}
-
-        for _, entry in ipairs(option.values) do
-            table.insert(values, { value = entry.value, text = SN:Loc(entry.text) })
-        end
-
-        flow:Add(W.Choice(parent, values, function()
-            return SN:GetOption(moduleName, option.key)
-        end, function(value)
-            SN:SetOption(moduleName, option.key, value)
-        end), 24)
-    elseif option.type == "slider" then
-        flow:Text(text)
-        flow:Add(W.Slider(parent, option, function()
-            return SN:GetOption(moduleName, option.key)
-        end, function(value)
-            SN:SetOption(moduleName, option.key, value)
-        end), 22)
-    elseif option.type == "button" then
-        flow:Buttons({ {
-            text = text,
-            width = option.width or 220,
-            onClick = function()
-                option.onClick(SN.modules[moduleName])
-            end,
-        } })
+local function OptionGetter(moduleName, option)
+    return function()
+        return SN:GetOption(moduleName, option.key)
     end
 end
 
-function SN:BuildDefaultPage(moduleName, flow)
-    local info = self:GetInfo(moduleName)
-    local parent = flow.parent
+local function OptionSetter(moduleName, option)
+    return function(value)
+        SN:SetOption(moduleName, option.key, value)
+    end
+end
 
-    local title = W.Text(parent, "GameFontNormalHuge", self:GetModuleDisplayName(moduleName))
-    flow:Add(title, 28, 4)
+-- How each type of option is drawn: function(flow, moduleName, option, text).
+local RENDER = {}
 
-    local meta = W.Text(parent, "GameFontHighlight", "")
+function RENDER.header(flow, _, _, text)
+    flow:Header(text)
+end
+
+function RENDER.text(flow, _, _, text)
+    flow:Text(text, W.colors.muted)
+end
+
+function RENDER.toggle(flow, moduleName, option, text)
+    local check = W.Check(flow.parent, text, function()
+        return SN:GetOption(moduleName, option.key) == true
+    end, OptionSetter(moduleName, option))
+
+    if option.desc then
+        check.tooltip = function()
+            return text, { SN:Loc(option.desc) }
+        end
+    end
+
+    flow:Add(check, 22, option.desc and 2 or 10)
+
+    if option.desc then
+        flow:Text(SN:Loc(option.desc), W.colors.muted, "GameFontDisableSmall", 26)
+    end
+end
+
+function RENDER.choice(flow, moduleName, option, text)
+    flow:Text(text)
+    local values = {}
+
+    for _, entry in ipairs(option.values) do
+        table.insert(values, { value = entry.value, text = SN:Loc(entry.text) })
+    end
+
+    flow:Add(W.Choice(flow.parent, values, OptionGetter(moduleName, option), OptionSetter(moduleName, option)), 24)
+end
+
+function RENDER.slider(flow, moduleName, option, text)
+    flow:Text(text)
+    flow:Add(W.Slider(flow.parent, option, OptionGetter(moduleName, option), OptionSetter(moduleName, option)), 22)
+end
+
+function RENDER.button(flow, moduleName, option, text)
+    flow:Buttons({ {
+        text = text,
+        width = option.width or 220,
+        onClick = function()
+            option.onClick(SN.modules[moduleName])
+        end,
+    } })
+end
+
+local function RenderOption(flow, moduleName, option)
+    local render = RENDER[option.type]
+
+    if render then
+        render(flow, moduleName, option, SN:Loc(option.text))
+    end
+end
+
+-- The line under the name: kind and status, with the detail the status gives.
+local function AddMeta(flow, moduleName, info)
+    local meta = W.Text(flow.parent, "GameFontHighlight", "")
+
     flow:Add(meta, 16, 10, function()
-        local status, detail = self:GetModuleStatus(moduleName)
-        local text = Hex(W.colors.accent) .. self:GetKindText(info.kind) .. "|r   -   " .. self:ColoredStatus(status)
+        local status, detail = SN:GetModuleStatus(moduleName)
+        local text = Hex(W.colors.accent) .. SN:GetKindText(info.kind) .. "|r   -   " .. SN:ColoredStatus(status)
 
         if detail then
-            text = text .. "   " .. Hex(W.colors.muted) .. "(" .. self:Loc(detail) .. ")|r"
+            text = text .. "   " .. Hex(W.colors.muted) .. "(" .. SN:Loc(detail) .. ")|r"
         end
 
         meta:SetText(text)
     end)
+end
 
+-- The addon the module needs and whether it is installed.
+local function AddRequirement(flow, info)
+    local requirement = W.Text(flow.parent, "GameFontHighlight", "")
+
+    flow:Add(requirement, 16, 10, function()
+        local installed = SN:IsAddonInstalled(info.requiresAddon)
+        local state = SN:T(installed and "required_addon_ok" or "required_addon_missing")
+        requirement:SetText(SN:T("required_addon", info.requiresAddon .. " (" .. state .. ")"))
+    end)
+end
+
+local function AddSwitch(flow, moduleName, info)
+    local check = W.Check(flow.parent, SN:T("enable_module"), function()
+        return SN:IsModuleEnabled(moduleName)
+    end, function(value)
+        SN:SetModuleEnabled(moduleName, value)
+    end)
+
+    check.tooltip = function()
+        return SN:T("enable_module"), { SN:Loc(info.desc) }
+    end
+    flow:Add(check, 22, 14)
+end
+
+function SN:BuildDefaultPage(moduleName, flow)
+    local info = self:GetInfo(moduleName)
+    local toggleable = self:IsToggleable(moduleName)
+
+    flow:Add(W.Text(flow.parent, "GameFontNormalHuge", self:GetModuleDisplayName(moduleName)), 28, 4)
+    AddMeta(flow, moduleName, info)
     flow:Text(self:Loc(info.desc), W.colors.muted)
 
     if info.requiresAddon then
-        local requirement = W.Text(parent, "GameFontHighlight", "")
-        flow:Add(requirement, 16, 10, function()
-            local installed = self:IsAddonInstalled(info.requiresAddon)
-            local state = self:T(installed and "required_addon_ok" or "required_addon_missing")
-            requirement:SetText(self:T("required_addon", info.requiresAddon .. " (" .. state .. ")"))
-        end)
+        AddRequirement(flow, info)
     end
 
-    if self:IsToggleable(moduleName) then
-        local check = W.Check(parent, self:T("enable_module"), function()
-            return self:IsModuleEnabled(moduleName)
-        end, function(value)
-            self:SetModuleEnabled(moduleName, value)
-        end)
-        check.tooltip = function()
-            return self:T("enable_module"), { self:Loc(info.desc) }
-        end
-        flow:Add(check, 22, 14)
+    if toggleable then
+        AddSwitch(flow, moduleName, info)
     end
 
     for _, option in ipairs(info.options or {}) do
         RenderOption(flow, moduleName, option)
     end
 
-    if self:IsToggleable(moduleName) and info.options and #info.options > 0 then
+    if toggleable and info.options and #info.options > 0 then
         flow:Buttons({ {
             text = self:T("reset_module"),
             width = 180,

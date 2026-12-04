@@ -13,7 +13,6 @@ local addonName, SN = ...
             isUseful = function(module) end,   -- optional: return false when the module has nothing to do for this player
             name = { enUS = "...", ptBR = "..." },
             desc = { enUS = "...", ptBR = "..." },
-            order = 10,                        -- optional, inside its category
             options = { ... },                 -- optional, see Panel/Options.lua
             BuildPage = function(page) end,    -- optional: draws the whole right side by hand
             GetStatus = function(module) return "active" | "warning", text end,   -- optional
@@ -31,12 +30,12 @@ local addonName, SN = ...
 ]]
 
 SN.categories = {
-    { id = "general", order = 1, name = "cat_general" },
-    { id = "compat", order = 2, name = "cat_compat" },
-    { id = "groups", order = 3, name = "cat_groups" },
-    { id = "pets", order = 4, name = "cat_pets" },
-    { id = "interface", order = 5, name = "cat_interface" },
-    { id = "tools", order = 6, name = "cat_tools" },
+    { id = "general", name = "cat_general" },
+    { id = "compat", name = "cat_compat" },
+    { id = "groups", name = "cat_groups" },
+    { id = "pets", name = "cat_pets" },
+    { id = "interface", name = "cat_interface" },
+    { id = "tools", name = "cat_tools" },
 }
 
 SN.pendingReload = SN.pendingReload or {}
@@ -239,23 +238,35 @@ function SN:GetStatusText(status)
     return self:T("status_" .. tostring(status))
 end
 
+-- Starts or stops a module on the fly; false when it cannot (no module:SetEnabled), then a reload is needed.
+local function ApplyOnTheFly(moduleName, module, shouldRun)
+    if not module.SetEnabled then
+        return false
+    end
+
+    module:SetEnabled(shouldRun)
+
+    if shouldRun then
+        SN:ActivateModule(moduleName)
+    else
+        SN.activeModules[moduleName] = nil
+    end
+
+    return true
+end
+
 -- Turns a module on or off. Returns true when it took effect right away, false when a reload is needed.
 -- A change the player makes is remembered as their choice; `asDefault` is for the addon's own recommendation.
 function SN:SetModuleEnabled(moduleName, enabled, asDefault)
-    if not self:IsToggleable(moduleName) then
-        return true
-    end
-
     local settings = self:GetModuleSettings(moduleName)
     local module = self.modules[moduleName]
 
-    if not settings or not module then
+    if not self:IsToggleable(moduleName) or not settings or not module then
         return true
     end
 
     enabled = enabled and true or false
     settings.enabled = enabled
-
     if not asDefault then
         settings.chosen = true
     end
@@ -265,31 +276,11 @@ function SN:SetModuleEnabled(moduleName, enabled, asDefault)
     end
 
     local shouldRun = enabled and self:IsModuleAvailable(moduleName)
-    local isRunning = self:IsModuleActive(moduleName)
+    local tookEffect = shouldRun == self:IsModuleActive(moduleName) or ApplyOnTheFly(moduleName, module, shouldRun)
 
-    if shouldRun == isRunning then
-        self.pendingReload[moduleName] = nil
-        self:NotifyChange()
-        return true
-    end
-
-    if module.SetEnabled then
-        module:SetEnabled(shouldRun)
-
-        if shouldRun then
-            self:ActivateModule(moduleName)
-        else
-            self.activeModules[moduleName] = nil
-        end
-
-        self.pendingReload[moduleName] = nil
-        self:NotifyChange()
-        return true
-    end
-
-    self.pendingReload[moduleName] = true
+    self.pendingReload[moduleName] = (not tookEffect) or nil
     self:NotifyChange()
-    return false
+    return tookEffect
 end
 
 -- Every module the user can switch (core pages are not in this list).
@@ -329,13 +320,63 @@ function SN:HasPendingReload()
     return next(self.pendingReload) ~= nil
 end
 
--- The tree the panel shows: categories in order, each with its modules in order. A filter keeps only the modules
--- whose name or description contain it; categories left empty are dropped.
+-- The letters of the languages the addon speaks, with the accent taken off, so that "Depuração" sorts among the d's.
+local PLAIN_LETTER = {
+    ["á"] = "a", ["à"] = "a", ["â"] = "a", ["ã"] = "a", ["ä"] = "a", ["é"] = "e", ["è"] = "e", ["ê"] = "e", ["ë"] = "e",
+    ["í"] = "i", ["ì"] = "i", ["î"] = "i", ["ï"] = "i", ["ó"] = "o", ["ò"] = "o", ["ô"] = "o", ["õ"] = "o", ["ö"] = "o",
+    ["ú"] = "u", ["ù"] = "u", ["û"] = "u", ["ü"] = "u", ["ç"] = "c", ["ñ"] = "n",
+    ["Á"] = "a", ["À"] = "a", ["Â"] = "a", ["Ã"] = "a", ["Ä"] = "a", ["É"] = "e", ["È"] = "e", ["Ê"] = "e", ["Ë"] = "e",
+    ["Í"] = "i", ["Ì"] = "i", ["Î"] = "i", ["Ï"] = "i", ["Ó"] = "o", ["Ò"] = "o", ["Ô"] = "o", ["Õ"] = "o", ["Ö"] = "o",
+    ["Ú"] = "u", ["Ù"] = "u", ["Û"] = "u", ["Ü"] = "u", ["Ç"] = "c", ["Ñ"] = "n",
+}
+
+-- What a name is sorted by: lower case and without accents (the game's string.lower only knows plain letters).
+local function SortKey(name)
+    local plain = string.gsub(name, "[\195][\128-\191]", function(letter)
+        return PLAIN_LETTER[letter]
+    end)
+
+    return string.lower(plain)
+end
+
+local FIRST_CATEGORY, FIRST_MODULE = "general", "general"
+
+-- Alphabetical by the name in the player's language; `first` (when the list has it) always stands at the top.
+local function SortedAlphabetically(items, nameOf, first, idOf)
+    table.sort(items, function(one, other)
+        local oneIsFirst, otherIsFirst = idOf(one) == first, idOf(other) == first
+
+        if oneIsFirst ~= otherIsFirst then
+            return oneIsFirst
+        end
+
+        return SortKey(nameOf(one)) < SortKey(nameOf(other))
+    end)
+end
+
+local function CategoriesAlphabetically(self)
+    local categories = {}
+
+    for _, category in ipairs(self.categories) do
+        table.insert(categories, category)
+    end
+
+    SortedAlphabetically(categories, function(category)
+        return self:T(category.name)
+    end, FIRST_CATEGORY, function(category)
+        return category.id
+    end)
+
+    return categories
+end
+
+-- The tree the panel shows: categories and, inside each, modules, both alphabetical in the player's language (the General
+-- page and category first). A filter keeps only the modules whose name or description contain it; categories left empty are dropped.
 function SN:GetModuleTree(filter)
     local needle = filter and string.lower(filter) or ""
     local tree = {}
 
-    for _, category in ipairs(self.categories) do
+    for _, category in ipairs(CategoriesAlphabetically(self)) do
         local members = {}
 
         for _, moduleName in ipairs(self.moduleOrder) do
@@ -352,15 +393,10 @@ function SN:GetModuleTree(filter)
             end
         end
 
-        table.sort(members, function(first, second)
-            local firstOrder = self:GetInfo(first).order or 100
-            local secondOrder = self:GetInfo(second).order or 100
-
-            if firstOrder ~= secondOrder then
-                return firstOrder < secondOrder
-            end
-
-            return self:GetModuleDisplayName(first) < self:GetModuleDisplayName(second)
+        SortedAlphabetically(members, function(moduleName)
+            return self:GetModuleDisplayName(moduleName)
+        end, FIRST_MODULE, function(moduleName)
+            return moduleName
         end)
 
         if #members > 0 then

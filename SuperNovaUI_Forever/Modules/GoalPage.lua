@@ -43,6 +43,27 @@ local function RestoreButton(button)
     PaintButton(button, colors.panel, colors.border)
 end
 
+-- One step of the fade from green back to the button's own colour; the next step is scheduled until the last.
+local function FadeStep(button, token, number)
+    if token ~= button.flashToken then
+        return -- another click started a new run
+    end
+
+    if number > FLASH_STEPS then
+        RestoreButton(button)
+        return
+    end
+
+    if button.SetBackdropColor then
+        local fill = BlendedColor(FLASH_GREEN, SN.Widgets.colors.panel, number / FLASH_STEPS)
+        button:SetBackdropColor(fill[1], fill[2], fill[3], 1)
+    end
+
+    C_Timer.After(FLASH_STEP_SECONDS, function()
+        FadeStep(button, token, number + 1)
+    end)
+end
+
 local function Flash(button, doneText)
     if not button or not button.label then
         return
@@ -57,39 +78,47 @@ local function Flash(button, doneText)
     button.label:SetTextColor(unpack(colors.good))
     PaintButton(button, FLASH_GREEN, colors.good)
 
-    local function FadeStep(number)
-        if token ~= button.flashToken then
-            return -- another click started a new run
-        end
-
-        if number > FLASH_STEPS then
-            RestoreButton(button)
-            return
-        end
-
-        if button.SetBackdropColor then
-            local fill = BlendedColor(FLASH_GREEN, colors.panel, number / FLASH_STEPS)
-            button:SetBackdropColor(fill[1], fill[2], fill[3], 1)
-        end
-
-        C_Timer.After(FLASH_STEP_SECONDS, function()
-            FadeStep(number + 1)
-        end)
-    end
-
     C_Timer.After(FLASH_HOLD_SECONDS, function()
-        FadeStep(1)
+        FadeStep(button, token, 1)
     end)
 end
 
 -- The page ------------------------------------------------------------------------------------------------------------
 
--- The names of every profession to show, in the game's language now, sorted. Everything is saved under the key of each one.
+-- The id of a profession without its tier: "cooking" for "cooking:2872".
+local function BaseOf(key)
+    return string.match(key, "^[^:]+")
+end
+
+-- Does the character have this profession (any of its tiers)? `has` = the ids of the professions the game says it has (none
+-- when it has none); nil when the game cannot say, and then every profession seen is shown.
+local function IsOfCharacter(key, has)
+    return has == nil or has[BaseOf(key)] == true
+end
+
+local function ProfessionsOfCharacter(known, module)
+    if not module:CanReadKnownProfessions() then
+        return nil
+    end
+
+    local has = {}
+
+    for name in pairs(known) do
+        has[BaseOf(module:KeyOf(name))] = true
+    end
+
+    return has
+end
+
+-- The names of the professions to show: those the character has, in the game's language now, sorted. Everything is saved under
+-- the key of each one, so what other characters of the account saved stays saved and is shown when they log in.
 local function ProfessionNames(module)
     local seen, goals = module:GetSeen(), module:GetGoals()
+    local known = module:ReadKnownProfessions()
+    local has = ProfessionsOfCharacter(known, module)
     local keys, names = {}, {}
 
-    for name, maxSkill in pairs(module:ReadKnownProfessions()) do
+    for name, maxSkill in pairs(known) do
         local key = module:KeyOf(name)
 
         if not module:HasProfessionTiers() and seen[key] == nil then
@@ -97,12 +126,10 @@ local function ProfessionNames(module)
         end
     end
 
-    for key in pairs(seen) do
-        keys[key] = true
-    end
-
-    for key in pairs(goals) do
-        keys[key] = true
+    for _, saved in ipairs({ seen, goals }) do
+        for key in pairs(saved) do
+            keys[key] = IsOfCharacter(key, has) or nil
+        end
     end
 
     for key in pairs(keys) do
@@ -146,7 +173,7 @@ end
 
 local function BuildRecipeBox(parent, flow, goal)
     local W = SN.Widgets
-    local box, edit = W.MultiLineBox(parent, flow.width, BOX_HEIGHT)
+    local box, edit = W.MultiLineBox(parent, flow.width, BOX_HEIGHT, { search = true })
 
     edit:SetText(goal.label or "")
     flow:Text(L("Recipe name", "Nome da receita"), W.colors.text, "GameFontNormal")
@@ -166,45 +193,48 @@ local function FindLevelOfRecipe(module, recipeName, profession)
     return level, itemName
 end
 
+-- Saves the goal of the card and flashes its button; says why when it cannot.
+local function SaveGoal(card)
+    local W = SN.Widgets
+    local module, profession = card.module, card.profession
+    local saved, why = module:SetGoal(profession, card.levelEdit:GetText(), card.recipeEdit:GetText())
+
+    if not saved then
+        ShowMessage(card.message, SaveFailureText(module, profession, why), W.colors.bad)
+        return
+    end
+
+    local goal = module:GetGoals()[module:KeyOf(profession)]
+    card.levelEdit:SetText(goal and tostring(goal.level) or "")
+    card.message:SetText("")
+    Flash(card.row[card.saveText], L("Saved!", "Salvo!"))
+end
+
+-- Puts in the level box the level the recipe of the card needs.
+local function FindLevel(card)
+    local W = SN.Widgets
+    local level, itemName = FindLevelOfRecipe(card.module, card.recipeEdit:GetText(), card.profession)
+
+    if not level then
+        ShowMessage(card.message, L("That recipe is not in sight. Open a vendor that sells it, or put the recipe in your bags, and press again.",
+            "Essa receita não está à vista. Abra um vendedor que a venda, ou ponha a receita nas bolsas, e clique de novo."),
+            W.colors.muted)
+        return
+    end
+
+    card.levelEdit:SetText(tostring(level))
+    ShowMessage(card.message, string.format(L("%s needs %s %d. Press Save goal to keep it.", "%s exige %s %d. Clique em Salvar meta para guardar."),
+        itemName, card.profession, level), W.colors.good)
+end
+
 -- The two buttons of a profession: save the goal, and find the level a recipe needs.
 local function BuildButtons(module, flow, message, profession, levelEdit, recipeEdit)
-    local W = SN.Widgets
-    local saveText = L("Save goal", "Salvar meta") .. " - " .. profession
-    local findText = L("Find level", "Descobrir nível") .. " - " .. profession
-    local row
+    local card = { module = module, message = message, profession = profession, levelEdit = levelEdit, recipeEdit = recipeEdit }
+    card.saveText = L("Save goal", "Salvar meta") .. " - " .. profession
 
-    local function Save()
-        local saved, why = module:SetGoal(profession, levelEdit:GetText(), recipeEdit:GetText())
-
-        if not saved then
-            ShowMessage(message, SaveFailureText(module, profession, why), W.colors.bad)
-            return
-        end
-
-        local goal = module:GetGoals()[module:KeyOf(profession)]
-        levelEdit:SetText(goal and tostring(goal.level) or "")
-        message:SetText("")
-        Flash(row[saveText], L("Saved!", "Salvo!"))
-    end
-
-    local function FindLevel()
-        local level, itemName = FindLevelOfRecipe(module, recipeEdit:GetText(), profession)
-
-        if not level then
-            ShowMessage(message, L("That recipe is not in sight. Open a vendor that sells it, or put the recipe in your bags, and press again.",
-                "Essa receita não está à vista. Abra um vendedor que a venda, ou ponha a receita nas bolsas, e clique de novo."),
-                W.colors.muted)
-            return
-        end
-
-        levelEdit:SetText(tostring(level))
-        ShowMessage(message, string.format(L("%s needs %s %d. Press Save goal to keep it.", "%s exige %s %d. Clique em Salvar meta para guardar."),
-            itemName, profession, level), W.colors.good)
-    end
-
-    row = flow:Buttons({
-        { text = saveText, width = SAVE_BUTTON_WIDTH, onClick = Save },
-        { text = findText, width = FIND_BUTTON_WIDTH, onClick = FindLevel },
+    card.row = flow:Buttons({
+        { text = card.saveText, width = SAVE_BUTTON_WIDTH, onClick = function() SaveGoal(card) end },
+        { text = L("Find level", "Descobrir nível") .. " - " .. profession, width = FIND_BUTTON_WIDTH, onClick = function() FindLevel(card) end },
     })
 end
 

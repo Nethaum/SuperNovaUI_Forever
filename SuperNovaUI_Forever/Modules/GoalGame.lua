@@ -57,6 +57,11 @@ function Goals:ReadProfession()
     return nil
 end
 
+-- Can the game say which professions the character has? Without it, a missing list means "unknown", not "none".
+function Goals:CanReadKnownProfessions()
+    return GetProfessions ~= nil and GetProfessionInfo ~= nil
+end
+
 -- The professions the character has, without any window open: { [name] = highest skill }. Needs GetProfessions (modern
 -- clients); without it the page learns them as the player opens each window.
 function Goals:ReadKnownProfessions()
@@ -169,10 +174,32 @@ local function SpellName(id)
     end
 end
 
--- Remembers what the open vendor sells for plain gold, in unlimited stock, among the items of the recipe data (reagents and
--- recipe books). This is how the plan learns that a vendor sells something: the data itself says nothing about vendors.
+local TRADE_GOODS_CLASS = 7 -- Enum.ItemClass.Tradegoods: what reagents are
+
+local function IsTradeGood(itemID)
+    local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+
+    if not instant then
+        return false
+    end
+
+    local ok, _, _, _, _, _, classID = pcall(instant, itemID)
+    return ok and classID == ((Enum and Enum.ItemClass and Enum.ItemClass.Tradegoods) or TRADE_GOODS_CLASS)
+end
+
+-- Is this an item a plan can need (a reagent or a recipe book)? From the recipe data when the addon has it, else a trade good.
+local function IsPlanItem(itemID)
+    if SN.RecipeData and SN.RecipeData.items then
+        return SN.RecipeData.items[itemID] ~= nil
+    end
+
+    return IsTradeGood(itemID)
+end
+
+-- Remembers what the open vendor sells for plain gold, in unlimited stock, among the items a plan can need (reagents and
+-- recipe books). This is how the plan learns that a vendor sells something: the game's recipes say nothing about vendors.
 function Goals:RecordMerchant()
-    if not (GetMerchantNumItems and GetMerchantItemInfo and GetMerchantItemLink and SN.RecipeData and SN.RecipeData.items) then
+    if not (GetMerchantNumItems and GetMerchantItemInfo and GetMerchantItemLink) then
         return
     end
 
@@ -183,7 +210,7 @@ function Goals:RecordMerchant()
         local itemID = type(link) == "string" and tonumber(string.match(link, "item:(%d+)"))
         local _, _, price, quantity, available, _, _, extended = GetMerchantItemInfo(index)
 
-        if itemID and SN.RecipeData.items[itemID] and type(price) == "number" and price > 0 and not extended
+        if itemID and IsPlanItem(itemID) and type(price) == "number" and price > 0 and not extended
             and available == -1 then
             local unit = price / math.max(1, tonumber(quantity) or 1)
 

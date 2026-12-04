@@ -59,6 +59,25 @@ function Exploration:GetSetting(key)
     return SN:GetOption(self.name, key)
 end
 
+-- The key of a piece of the map by its place and size: the same in the regions of the data and in what the game says is explored.
+local function PieceKey(offsetX, offsetY, width, height)
+    return offsetX .. ":" .. offsetY .. ":" .. width .. ":" .. height
+end
+
+-- The keys of the pieces of the zone map the player has explored.
+local function ExploredPieces(mapID)
+    local found = {}
+    local ok, explored = pcall(C_MapExplorationInfo.GetExploredMapTextures, mapID)
+
+    if ok and type(explored) == "table" then
+        for _, piece in ipairs(explored) do
+            found[PieceKey(piece.offsetX, piece.offsetY, piece.textureWidth, piece.textureHeight)] = true
+        end
+    end
+
+    return found
+end
+
 -- The regions of one zone map that have no discovery yet: { { offsetX, ..., centerX, centerY, areaID }, ... }.
 function Exploration:GetUndiscovered(mapID)
     local regions = mapID and SN.ExplorationData and SN.ExplorationData[mapID]
@@ -74,19 +93,11 @@ function Exploration:GetUndiscovered(mapID)
         return cached.list
     end
 
-    local found = {}
-    local ok, explored = pcall(C_MapExplorationInfo.GetExploredMapTextures, mapID)
-
-    if ok and type(explored) == "table" then
-        for _, piece in ipairs(explored) do
-            found[piece.offsetX .. ":" .. piece.offsetY .. ":" .. piece.textureWidth .. ":" .. piece.textureHeight] = true
-        end
-    end
-
+    local explored = ExploredPieces(mapID)
     local list = {}
 
     for _, region in ipairs(regions) do
-        if not found[region[1] .. ":" .. region[2] .. ":" .. region[3] .. ":" .. region[4]] then
+        if not explored[PieceKey(region[1], region[2], region[3], region[4])] then
             table.insert(list, region)
         end
     end
@@ -109,18 +120,30 @@ function Exploration:GetAreaName(areaID)
     return L("Unexplored area", "Área inexplorada")
 end
 
-local function NewPin(parent, size, interactive)
-    local pin = CreateFrame("Frame", nil, parent)
-    pin:SetSize(size, size)
-    pin:SetFrameLevel(parent:GetFrameLevel() + 20)
-    pin:EnableMouse(interactive and true or false)
+local function ShowAreaTooltip(pin)
+    if not GameTooltip then
+        return
+    end
 
+    GameTooltip:SetOwner(pin, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(Exploration:GetAreaName(pin.areaID), 1, 1, 1)
+    GameTooltip:AddLine(L("Not discovered yet", "Ainda não descoberta"), 0.6, 0.8, 1)
+    GameTooltip:Show()
+end
+
+local function HideAreaTooltip()
+    if GameTooltip then
+        GameTooltip:Hide()
+    end
+end
+
+-- The marker's picture. The game snaps pictures to the screen's pixel grid; the minimap slides smoothly, so a snapped
+-- marker moves in little jumps next to it. Markers keep their sub-pixel position instead.
+local function AddPinIcon(pin)
     local icon = pin:CreateTexture(nil, "OVERLAY")
     icon:SetAllPoints()
     icon:SetTexture(ICON)
 
-    -- the game snaps pictures to the screen's pixel grid; the minimap slides smoothly, so a snapped marker moves in
-    -- little jumps next to it. Markers keep their sub-pixel position instead.
     if icon.SetSnapToPixelGrid then
         icon:SetSnapToPixelGrid(false)
     end
@@ -130,23 +153,18 @@ local function NewPin(parent, size, interactive)
     end
 
     pin.icon = icon
+end
+
+local function NewPin(parent, size, interactive)
+    local pin = CreateFrame("Frame", nil, parent)
+    pin:SetSize(size, size)
+    pin:SetFrameLevel(parent:GetFrameLevel() + 20)
+    pin:EnableMouse(interactive and true or false)
+    AddPinIcon(pin)
 
     if interactive then
-        pin:SetScript("OnEnter", function(self)
-            if not GameTooltip then
-                return
-            end
-
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:AddLine(Exploration:GetAreaName(self.areaID), 1, 1, 1)
-            GameTooltip:AddLine(L("Not discovered yet", "Ainda não descoberta"), 0.6, 0.8, 1)
-            GameTooltip:Show()
-        end)
-        pin:SetScript("OnLeave", function()
-            if GameTooltip then
-                GameTooltip:Hide()
-            end
-        end)
+        pin:SetScript("OnEnter", ShowAreaTooltip)
+        pin:SetScript("OnLeave", HideAreaTooltip)
     end
 
     pin:Hide()
@@ -160,6 +178,18 @@ local function HidePins(pins, from)
 end
 
 -- ---- World map ---------------------------------------------------------------------------------------------------
+
+-- The pin number `index`, made when there is none yet.
+local function PinAt(pins, index, parent, size, interactive)
+    local pin = pins[index]
+
+    if not pin then
+        pin = NewPin(parent, size, interactive)
+        pins[index] = pin
+    end
+
+    return pin
+end
 
 function Exploration:UpdateWorldMap()
     local map = _G.WorldMapFrame
@@ -186,12 +216,7 @@ function Exploration:UpdateWorldMap()
     end
 
     for index, region in ipairs(list) do
-        local pin = self.worldPins[index]
-
-        if not pin then
-            pin = NewPin(canvas, WORLD_PIN_SIZE, true)
-            self.worldPins[index] = pin
-        end
+        local pin = PinAt(self.worldPins, index, canvas, WORLD_PIN_SIZE, true)
 
         -- the canvas is zoomed by its scale; the marker keeps its own size by scaling the other way
         pin:SetScale(1 / scale)
@@ -281,13 +306,21 @@ local function IsSquareMinimap()
     return shape == "SQUARE"
 end
 
-function Exploration:UpdateMinimap()
-    local minimap = _G.Minimap
+-- Where the player stands in the zone map and the zone's size in yards: x, y, wide, high; nothing when any is unknown.
+local function PlayerInZone(mapID)
+    local ok, position = pcall(C_Map.GetPlayerMapPosition, mapID, "player")
+    local x, y = position and Plain(position.x), position and Plain(position.y)
+    local wide, high = GetZoneSize(mapID)
 
+    if ok and x and y and wide and high and wide > 0 then
+        return x, y, wide, high
+    end
+end
+
+-- What the minimap has to show now: the undiscovered regions and where the player stands; nil when there is nothing to draw.
+function Exploration:ReadMinimapView(minimap)
     if not self.running or not minimap or not self:GetSetting("minimap") or not minimap:IsVisible() then
-        self.last = nil
-        HidePins(self.minimapPins)
-        return
+        return nil
     end
 
     local mapID = C_Map.GetBestMapForUnit("player")
@@ -295,59 +328,70 @@ function Exploration:UpdateMinimap()
     local radius = GetMinimapRadius()
 
     if not list or #list == 0 or not radius then
-        self.last = nil
-        HidePins(self.minimapPins)
-        return
+        return nil
     end
 
-    local okPosition, position = pcall(C_Map.GetPlayerMapPosition, mapID, "player")
-    local playerX, playerY = position and Plain(position.x), position and Plain(position.y)
-    local yardsWide, yardsHigh = GetZoneSize(mapID)
+    local x, y, wide, high = PlayerInZone(mapID)
 
-    if not (okPosition and playerX and playerY and yardsWide and yardsHigh and yardsWide > 0) then
-        self.last = nil
-        HidePins(self.minimapPins)
-        return
+    if not x then
+        return nil
     end
 
-    local half = minimap:GetWidth() / 2
-    local square = IsSquareMinimap()
     local rotates = GetCVar and GetCVar("rotateMinimap") == "1"
     local facing = rotates and Plain(GetPlayerFacing and GetPlayerFacing()) or 0
 
-    -- nothing moved since the last look: the markers are already where they belong
-    local last = self.last
+    return { map = mapID, list = list, radius = radius, x = x, y = y, wide = wide, high = high, rotates = rotates, facing = facing }
+end
 
-    if last and last.map == mapID and last.x == playerX and last.y == playerY and last.facing == facing and last.radius == radius then
+-- Nothing moved since the last look: the markers are already where they belong.
+local function SameAsLast(last, view)
+    return last ~= nil and last.map == view.map and last.x == view.x and last.y == view.y
+        and last.facing == view.facing and last.radius == view.radius
+end
+
+-- Where a region lands on the minimap, in the minimap's own units from its centre; `half` is its half width.
+local function MinimapOffset(region, view, half)
+    -- east and north of the player, in yards (the map's y grows to the south)
+    local east = (region[5] - view.x) * view.wide
+    local north = -(region[6] - view.y) * view.high
+    local sx, sy = Exploration.Project(east, north, view.rotates, view.facing)
+    return sx / view.radius * half, sy / view.radius * half
+end
+
+local function IsInsideMinimap(offsetX, offsetY, half, square)
+    if square then
+        return math.abs(offsetX) <= half and math.abs(offsetY) <= half
+    end
+
+    return offsetX * offsetX + offsetY * offsetY <= half * half
+end
+
+function Exploration:UpdateMinimap()
+    local minimap = _G.Minimap
+    local view = self:ReadMinimapView(minimap)
+
+    if not view then
+        self.last = nil
+        HidePins(self.minimapPins)
         return
     end
 
-    self.last = { map = mapID, x = playerX, y = playerY, facing = facing, radius = radius }
+    if SameAsLast(self.last, view) then
+        return
+    end
+
+    self.last = view
+
+    local half, square = minimap:GetWidth() / 2, IsSquareMinimap()
     local shown = 0
 
-    for _, region in ipairs(list) do
-        -- east and north of the player, in yards (the map's y grows to the south)
-        local east = (region[5] - playerX) * yardsWide
-        local north = -(region[6] - playerY) * yardsHigh
-        local sx, sy = Exploration.Project(east, north, rotates, facing)
-        local offsetX, offsetY = sx / radius * half, sy / radius * half
-        local inside
+    for _, region in ipairs(view.list) do
+        local offsetX, offsetY = MinimapOffset(region, view, half)
 
-        if square then
-            inside = math.abs(offsetX) <= half and math.abs(offsetY) <= half
-        else
-            inside = offsetX * offsetX + offsetY * offsetY <= half * half
-        end
-
-        if inside then
+        if IsInsideMinimap(offsetX, offsetY, half, square) then
             shown = shown + 1
-            local pin = self.minimapPins[shown]
 
-            if not pin then
-                pin = NewPin(minimap, MINIMAP_PIN_SIZE, false)
-                self.minimapPins[shown] = pin
-            end
-
+            local pin = PinAt(self.minimapPins, shown, minimap, MINIMAP_PIN_SIZE, false)
             pin:ClearAllPoints()
             pin:SetPoint("CENTER", minimap, "CENTER", offsetX, offsetY)
             pin:Show()
@@ -462,7 +506,6 @@ end
 Exploration.info = {
     category = "interface",
     kind = "feature",
-    order = 1,
     name = { enUS = "Exploration markers", ptBR = "Marcadores de exploração" },
     desc = {
         enUS = "Marks the regions of your zone that you have not discovered yet, on the world map and on the minimap. A marker disappears when you discover the region.",

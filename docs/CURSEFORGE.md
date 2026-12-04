@@ -58,7 +58,17 @@ Set the level you want to reach in any profession (for example Cooking 180) and,
 - `/snui goal` says how far the goal of the open profession is, and `/snui goal plan` prints the whole plan: recipes to buy, every step and the shopping list with prices.
 - It works in any game language: goals are saved per profession, not per translated name.
 - The recipe data is inside the addon; no other addon is needed.
-- Also available in the Retail version of SuperNovaUI, without the cheapest-way plan.
+- Also available in the Retail version of SuperNovaUI, where the plan is made from the recipes you have learned (an estimate).
+
+### 6. Gear compare (module)
+
+Hover a piece of gear and, under the game's own comparison, it adds only what the game does not tell you: what the change is worth **to your talents**. It starts on and works for any class.
+
+- It reads your talents and lists the stats they make worth more (for example +10% Intellect), with the value the talent gives.
+- For each of your two talent tabs (**Principal** and **Secundário** in the talent window) one line says what swapping the item is worth to that build, as one percentage with its parts. The icon is the specialization with more points; with a tie, or no points, it is the class icon. The role (tank, damage, caster, healer) is read from the talents: nothing to set.
+- The inactive tab uses the talents it had the last time it was active, so activate each tab once with the addon on.
+- It only informs: it never equips, sells or deletes anything.
+- `/snui gear` says how many of your talents it counts.
 
 ---
 
@@ -74,6 +84,7 @@ Set the level you want to reach in any profession (for example Cooking 180) and,
 | `/snui converge` | How many elemental convergences this zone has |
 | `/snui goal` | How far the goal of the open profession is |
 | `/snui goal plan` | The cheapest way to the goal, with prices and what to buy |
+| `/snui gear` | How many of your talents the Gear compare counts |
 | `/snui reload` | Reload the UI |
 
 ## Installation
@@ -169,7 +180,17 @@ Defina o nível que você quer alcançar em qualquer profissão (por exemplo Cul
 - `/snui goal` diz o quanto falta da meta da profissão aberta, e `/snui goal plan` mostra o plano inteiro: receitas a comprar, cada passo e a lista de compras com preços.
 - Funciona em qualquer idioma do jogo: as metas são guardadas por profissão, não pelo nome traduzido.
 - Os dados das receitas estão dentro do addon; nenhum outro addon é necessário.
-- Também existe na versão Retail do SuperNovaUI, sem o plano do caminho mais barato.
+- Também existe na versão Retail do SuperNovaUI, onde o plano é feito a partir das receitas que você aprendeu (uma estimativa).
+
+### 6. Comparar equipamento (módulo)
+
+Passe o mouse num equipamento e, abaixo da comparação do próprio jogo, ele acrescenta só o que o jogo não diz: quanto a troca vale **para os seus talentos**. Começa ligado e funciona para qualquer classe.
+
+- Ele lê os seus talentos e lista os atributos que eles fazem valer mais (por exemplo +10% de Intelecto), com o valor que o talento dá.
+- Para cada uma das suas duas abas de talentos (**Principal** e **Secundário** na janela de talentos), uma linha diz quanto vale trocar o item para aquela árvore, em uma porcentagem com as partes dela. O ícone é o da especialização com mais pontos; em empate, ou sem pontos, é o ícone da classe. A função (tanque, dano, mago, curandeiro) é lida dos talentos: não há nada a configurar.
+- A aba inativa usa os talentos que ela tinha da última vez que esteve ativa, então ative cada aba uma vez com o addon ligado.
+- Ele só informa: nunca equipa, vende nem apaga nada.
+- `/snui gear` diz quantos dos seus talentos ele conta.
 
 ---
 
@@ -185,6 +206,7 @@ Defina o nível que você quer alcançar em qualquer profissão (por exemplo Cul
 | `/snui converge` | Quantas convergências elementais esta zona tem |
 | `/snui goal` | O quanto falta da meta da profissão aberta |
 | `/snui goal plan` | O caminho mais barato até a meta, com preços e o que comprar |
+| `/snui gear` | Quantos dos seus talentos o Comparar equipamento conta |
 | `/snui reload` | Recarrega a interface |
 
 ## Instalação

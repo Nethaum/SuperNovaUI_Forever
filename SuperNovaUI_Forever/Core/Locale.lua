@@ -9,7 +9,7 @@ local addonName, SN = ...
 local STRINGS = {
     enUS = {
         panel_title = "SuperNovaUI",
-        search = "Search modules...",
+        search = "Search",
         no_results = "No module matches your search.",
         kind_core = "General",
         kind_fix = "Addon fix",
@@ -83,7 +83,7 @@ local STRINGS = {
     },
     ptBR = {
         panel_title = "SuperNovaUI",
-        search = "Buscar módulos...",
+        search = "Procurar",
         no_results = "Nenhum módulo corresponde à busca.",
         kind_core = "Geral",
         kind_fix = "Correção de addon",

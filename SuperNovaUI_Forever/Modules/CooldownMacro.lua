@@ -51,42 +51,48 @@ local function GetSpellName(spell)
     end
 end
 
+-- The start and duration the game reports for a spell; nothing when this client cannot say.
+local function ReportedCooldown(spell)
+    if C_Spell and C_Spell.GetSpellCooldown then
+        local info = C_Spell.GetSpellCooldown(spell)
+
+        if info then
+            return info.startTime, info.duration
+        end
+
+        return nil
+    end
+
+    if GetSpellCooldown then
+        return GetSpellCooldown(spell)
+    end
+end
+
+-- What the reported numbers say: false when ready, true and the moment it ends when on cooldown, nil when they are no numbers.
+local function Interpret(start, duration)
+    if type(start) ~= "number" or type(duration) ~= "number" then
+        return nil
+    end
+
+    if start == 0 or duration == 0 then
+        return false
+    end
+
+    if duration > GLOBAL_COOLDOWN then
+        return true, start + duration
+    end
+
+    return false
+end
+
 -- true: on cooldown, false: ready, nil: cannot be told (not learned, or the game hides the numbers).
 -- Second value, when on cooldown: the moment it ends (GetTime() clock), from the start and duration the game reports, so
 -- talents and changes Blizzard makes to a cooldown are already in it. No duration is ever written into this addon.
 local function ReadCooldown(spell)
-    local start, duration
-
-    if C_Spell and C_Spell.GetSpellCooldown then
-        local info = C_Spell.GetSpellCooldown(spell)
-
-        if not info then
-            return nil
-        end
-
-        start, duration = info.startTime, info.duration
-    elseif GetSpellCooldown then
-        start, duration = GetSpellCooldown(spell)
-    else
-        return nil
-    end
+    local start, duration = ReportedCooldown(spell)
 
     -- comparing a hidden ("secret") number raises an error: that simply means "cannot be told"
-    local ok, result, readyAt = pcall(function()
-        if type(start) ~= "number" or type(duration) ~= "number" then
-            return nil
-        end
-
-        if start == 0 or duration == 0 then
-            return false
-        end
-
-        if duration > GLOBAL_COOLDOWN then
-            return true, start + duration
-        end
-
-        return false
-    end)
+    local ok, result, readyAt = pcall(Interpret, start, duration)
 
     if not ok then
         return nil
@@ -115,41 +121,51 @@ function CooldownMacro:IsConfigured()
     return config.spell ~= "" and config.readyText ~= "" and config.cooldownText ~= ""
 end
 
+-- The icon is a name in some clients and a number in others: try both.
+local function CreateMacroWithIcon(macroName, body)
+    local ok, result = pcall(CreateMacro, macroName, ICON, body, true)
+
+    if not ok then
+        ok, result = pcall(CreateMacro, macroName, ICON_ID, body, true)
+    end
+
+    return ok, result
+end
+
+-- "No room" only when the game refused and the character really is at the game's limit (the limit differs between game
+-- versions, so it is read from the game and never assumed).
+local function ProblemOfFailedWrite(macroExisted)
+    local _, perCharacter = GetNumMacros()
+    local limit = MAX_CHARACTER_MACROS
+
+    if not macroExisted and limit and perCharacter >= limit then
+        return "limit"
+    end
+
+    return "failed"
+end
+
 -- Writes the text into the macro (creating the macro for this character when it does not exist).
 function CooldownMacro:Write(macroName, body)
     self.problem = nil
     self.errorText = nil
 
     local index = GetMacroIndexByName(macroName)
+    local existed = index and index > 0
     local ok, result
 
-    if index and index > 0 then
+    if existed then
         if GetMacroBody(index) == body then
             return true
         end
 
         ok, result = pcall(EditMacro, index, macroName, nil, body)
     else
-        -- the icon is a name in some clients and a number in others: try both
-        ok, result = pcall(CreateMacro, macroName, ICON, body, true)
-
-        if not ok then
-            ok, result = pcall(CreateMacro, macroName, ICON_ID, body, true)
-        end
+        ok, result = CreateMacroWithIcon(macroName, body)
     end
 
     if not ok then
-        -- "no room" only when the game refused and the character really is at the game's limit (the limit differs
-        -- between game versions, so it is read from the game and never assumed)
-        local _, perCharacter = GetNumMacros()
-        local limit = MAX_CHARACTER_MACROS
-
-        if not (index and index > 0) and limit and perCharacter >= limit then
-            self.problem = "limit"
-        else
-            self.problem = "failed"
-        end
-
+        self.problem = ProblemOfFailedWrite(existed)
         self.errorText = tostring(result)
         return false
     end
@@ -179,6 +195,23 @@ function CooldownMacro:WatchEnd(readyAt)
             CooldownMacro:Update()
         end
     end)
+end
+
+-- Puts the text of the state in the macro and records how it went.
+function CooldownMacro:Apply(config, state)
+    local body = state == "ready" and config.readyText or config.cooldownText
+
+    if self:Write(config.macroName, body) then
+        self.state = state
+        self.blocked = false
+        self.problem = nil
+        SN:Debug(self.name, "macro " .. config.macroName .. " -> " .. state)
+    else
+        self.problem = self.problem or "failed"
+        SN:Debug(self.name, "could not write the macro: " .. tostring(self.errorText or self.problem))
+    end
+
+    SN:NotifyChange()
 end
 
 -- Looks at the spell and updates the macro when its state changed. "force" rewrites even if nothing changed.
@@ -214,19 +247,7 @@ function CooldownMacro:Update(force)
         return
     end
 
-    local body = state == "ready" and config.readyText or config.cooldownText
-
-    if self:Write(config.macroName, body) then
-        self.state = state
-        self.blocked = false
-        self.problem = nil
-        SN:Debug(self.name, "macro " .. config.macroName .. " -> " .. state)
-    else
-        self.problem = self.problem or "failed"
-        SN:Debug(self.name, "could not write the macro: " .. tostring(self.errorText or self.problem))
-    end
-
-    SN:NotifyChange()
+    self:Apply(config, state)
 end
 
 function CooldownMacro:Listen(on)
@@ -350,36 +371,81 @@ local function L(enUS, ptBR)
     return SN:Loc({ enUS = enUS, ptBR = ptBR })
 end
 
--- The settings part of the page: the spell, the macro name and the two texts.
-local function BuildPage(module, flow)
+-- A heading, an optional help line and a box to type in; returns the edit box.
+local function AddField(flow, header, help, height, value, options)
     local W = SN.Widgets
-    local parent = flow.parent
-    local width = flow.width
-    local settings = SN:GetModuleSettings(module.name) or {}
 
-    SN:BuildDefaultPage(module.name, flow)
+    flow:Header(header)
 
-    local message = W.Text(parent, "GameFontHighlight", "")
-    message:SetWidth(width)
+    if help ~= "" then
+        flow:Text(help, W.colors.muted)
+    end
+
+    local box, edit = W.MultiLineBox(flow.parent, flow.width, height, options)
+    edit:SetText(value or "")
+    flow:Add(box, height, 10)
+    return edit
+end
+
+-- The answer under the buttons: `say(text, color)`.
+local function NewMessage(flow)
+    local W = SN.Widgets
+    local message = W.Text(flow.parent, "GameFontHighlight", "")
+
+    message:SetWidth(flow.width)
     message:SetWordWrap(true)
 
-    local function Say(text, color)
+    return message, function(text, color)
         message:SetText(text)
         message:SetTextColor(unpack(color or W.colors.text))
     end
+end
 
-    -- the edit boxes are drawn below, but the buttons and the message come first so they are always in view
-    local spell, macroName, ready, cooldown
+local function ProblemText(module)
+    local text = SN:Loc(PROBLEMS[module.problem]) .. "."
 
-    local function Collect()
-        return {
-            spell = spell:GetText(),
-            macroName = macroName:GetText(),
-            readyText = ready:GetText(),
-            cooldownText = cooldown:GetText(),
-        }
+    if module.errorText then
+        text = text .. "\n" .. module.errorText
     end
 
+    return text
+end
+
+local function SaveFields(module, fields, say)
+    local W = SN.Widgets
+
+    module:Save({
+        spell = fields.spell:GetText(),
+        macroName = fields.macroName:GetText(),
+        readyText = fields.ready:GetText(),
+        cooldownText = fields.cooldown:GetText(),
+    })
+
+    if module.problem then
+        say(ProblemText(module), W.colors.bad)
+    else
+        say(L("Saved. The macro is up to date.", "Salvo. A macro está atualizada."), W.colors.good)
+    end
+end
+
+local function FillWithExample(module, fields, say)
+    local W = SN.Widgets
+    local example = module:GetExample()
+
+    if not example then
+        say(L("The example needs spells this game version does not have.",
+            "O exemplo usa feitiços que esta versão do jogo não tem."), W.colors.bad)
+        return
+    end
+
+    fields.spell:SetText(example.spell)
+    fields.macroName:SetText(example.macroName)
+    fields.ready:SetText(example.readyText)
+    fields.cooldown:SetText(example.cooldownText)
+    say(L("Example filled in. Press Save and apply.", "Exemplo preenchido. Clique em Salvar e aplicar."), W.colors.muted)
+end
+
+local function AddSetupButtons(module, flow, fields, say)
     flow:Header(L("Setup", "Configuração"))
 
     flow:Buttons({
@@ -387,71 +453,49 @@ local function BuildPage(module, flow)
             text = L("Save and apply", "Salvar e aplicar"),
             width = 200,
             onClick = function()
-                module:Save(Collect())
-
-                if module.problem then
-                    local text = SN:Loc(PROBLEMS[module.problem]) .. "."
-
-                    if module.errorText then
-                        text = text .. "\n" .. module.errorText
-                    end
-
-                    Say(text, W.colors.bad)
-                else
-                    Say(L("Saved. The macro is up to date.", "Salvo. A macro está atualizada."), W.colors.good)
-                end
+                SaveFields(module, fields, say)
             end,
         },
         {
             text = L("Fill with the druid example", "Preencher com o exemplo do druida"),
             width = 260,
             onClick = function()
-                local example = module:GetExample()
-
-                if not example then
-                    Say(L("The example needs spells this game version does not have.",
-                        "O exemplo usa feitiços que esta versão do jogo não tem."), W.colors.bad)
-                    return
-                end
-
-                spell:SetText(example.spell)
-                macroName:SetText(example.macroName)
-                ready:SetText(example.readyText)
-                cooldown:SetText(example.cooldownText)
-                Say(L("Example filled in. Press Save and apply.", "Exemplo preenchido. Clique em Salvar e aplicar."), W.colors.muted)
+                FillWithExample(module, fields, say)
             end,
         },
     })
+end
 
-    flow:Add(message, 54, 10)
+local function AddFields(module, flow, fields)
+    local settings = SN:GetModuleSettings(module.name) or {}
 
-    local function Field(header, help, height, value)
-        flow:Header(header)
-
-        if help ~= "" then
-            flow:Text(help, W.colors.muted)
-        end
-
-        local box, edit = W.MultiLineBox(parent, width, height)
-        edit:SetText(value or "")
-        flow:Add(box, height, 10)
-        return edit
-    end
-
-    spell = Field(L("Spell to watch", "Feitiço a vigiar"),
+    fields.spell = AddField(flow, L("Spell to watch", "Feitiço a vigiar"),
         L("Name or spell id. Its cooldown decides which text the macro holds.",
             "Nome ou número (id) do feitiço. A recarga dele decide qual texto a macro recebe."),
-        34, settings.spell)
+        34, settings.spell, { search = true })
 
-    macroName = Field(L("Macro name", "Nome da macro"),
+    fields.macroName = AddField(flow, L("Macro name", "Nome da macro"),
         L("Put this macro on your action bar once. It is created for this character if it does not exist; if a macro with this name exists, its text is replaced.",
             "Coloque esta macro na sua barra uma vez. Ela é criada para este personagem se não existir; se já houver uma macro com este nome, o texto dela é substituído."),
         34, settings.macroName ~= "" and settings.macroName or DEFAULT_MACRO_NAME)
 
-    ready = Field(L("Macro while the spell is ready", "Macro com o feitiço pronto"), "", 90, settings.readyText)
-    cooldown = Field(L("Macro while the spell is on cooldown", "Macro com o feitiço em recarga"), "", 90, settings.cooldownText)
+    fields.ready = AddField(flow, L("Macro while the spell is ready", "Macro com o feitiço pronto"), "", 90, settings.readyText)
+    fields.cooldown = AddField(flow, L("Macro while the spell is on cooldown", "Macro com o feitiço em recarga"), "", 90, settings.cooldownText)
+end
 
-    -- In combat -----------------------------------------------------------------------------------------------------
+local function AddSample(flow, label, text, height)
+    local W = SN.Widgets
+
+    flow:Text(label, W.colors.text, "GameFontNormal")
+    local box, edit = W.MultiLineBox(flow.parent, flow.width, height)
+    edit:SetText(text)
+    flow:Add(box, height, 10)
+end
+
+-- What to do for a spell used in combat, where the game does not let addons change macros: two fixed macros.
+local function AddCombatAdvice(module, flow)
+    local W = SN.Widgets
+
     flow:Header(L("Using it in combat", "Usando em combate"))
     flow:Text(L("The game does not let addons change macros during combat. A cooldown that starts or ends in a fight is only applied when the fight ends (in a raid boss fight, that is after the boss). If you use the spell in combat, use two fixed macros instead, one button each. Their text never changes, so combat does not matter:",
         "O jogo não deixa addons mudarem macros durante o combate. Uma recarga que começa ou termina numa luta só é aplicada quando a luta acaba (numa luta de boss de raide, depois do boss). Se você usa o feitiço em combate, use duas macros fixas, um botão para cada. O texto delas nunca muda, então o combate não atrapalha:"),
@@ -461,25 +505,31 @@ local function BuildPage(module, flow)
     local spellName = example and example.spell or L("Spell", "Feitiço")
     local fallback = example and example.cooldownText or ("#showtooltip\n/cast [form:3] " .. L("Second spell", "Segundo feitiço"))
 
-    local function Sample(label, text, height)
-        flow:Text(label, W.colors.text, "GameFontNormal")
-        local box, edit = W.MultiLineBox(parent, width, height)
-        edit:SetText(text)
-        flow:Add(box, height, 10)
-    end
-
-    Sample(L("Button 1: the spell, whenever it is ready", "Botão 1: o feitiço, sempre que estiver pronto"),
+    AddSample(flow, L("Button 1: the spell, whenever it is ready", "Botão 1: o feitiço, sempre que estiver pronto"),
         "#showtooltip\n/cast " .. spellName, 44)
-    Sample(L("Button 2: the fallback (druid example: Cat Form, then Dash)", "Botão 2: a alternativa (exemplo do druida: Forma de Felino e depois Arremetida)"),
+    AddSample(flow, L("Button 2: the fallback (druid example: Cat Form, then Dash)", "Botão 2: a alternativa (exemplo do druida: Forma de Felino e depois Arremetida)"),
         fallback, 60)
+end
 
-    flow:Add(W.NewFrame(parent), 40, 0) -- room at the bottom
+-- The settings part of the page: the spell, the macro name and the two texts.
+local function BuildPage(module, flow)
+    local fields = {}
+
+    SN:BuildDefaultPage(module.name, flow)
+
+    -- the edit boxes are drawn below the buttons and the message, which come first so they are always in view
+    local message, say = NewMessage(flow)
+
+    AddSetupButtons(module, flow, fields, say)
+    flow:Add(message, 54, 10)
+    AddFields(module, flow, fields)
+    AddCombatAdvice(module, flow)
+    flow:Add(SN.Widgets.NewFrame(flow.parent), 40, 0) -- room at the bottom
 end
 
 CooldownMacro.info = {
     category = "tools",
     kind = "feature",
-    order = 1,
     name = { enUS = "Macro by cooldown", ptBR = "Macro por recarga" },
     desc = {
         enUS = "Keeps one macro in step with a spell's cooldown: one text while the spell is ready, another while it recharges. One button, two behaviours, and it switches back by itself.",

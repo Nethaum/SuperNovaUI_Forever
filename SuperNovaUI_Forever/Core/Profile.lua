@@ -26,7 +26,39 @@ local function EncodeString(value)
     return '"' .. string.gsub(value, '[\\"\n\r\t]', ESCAPES) .. '"'
 end
 
-local function Encode(value, depth)
+local Encode
+
+-- The keys of a table as text, sorted, so the same data always gives the same text.
+local function SortedKeys(value)
+    local keys = {}
+
+    for key in pairs(value) do
+        table.insert(keys, tostring(key))
+    end
+
+    table.sort(keys)
+    return keys
+end
+
+local function EncodeTable(value, depth)
+    local parts = {}
+
+    for _, key in ipairs(SortedKeys(value)) do
+        local item = value[key]
+
+        if item == nil then
+            item = value[tonumber(key)]
+        end
+
+        if type(item) ~= "function" and type(item) ~= "userdata" then
+            table.insert(parts, EncodeString(key) .. ":" .. Encode(item, depth + 1))
+        end
+    end
+
+    return "{" .. table.concat(parts, ",") .. "}"
+end
+
+Encode = function(value, depth)
     local kind = type(value)
 
     if kind == "string" then
@@ -35,34 +67,8 @@ local function Encode(value, depth)
         return string.format("%.14g", value)
     elseif kind == "boolean" then
         return value and "true" or "false"
-    elseif kind == "table" then
-        if depth > MAX_DEPTH then
-            return "null"
-        end
-
-        local keys = {}
-
-        for key in pairs(value) do
-            table.insert(keys, tostring(key))
-        end
-
-        table.sort(keys)
-
-        local parts = {}
-
-        for _, key in ipairs(keys) do
-            local item = value[key]
-
-            if item == nil then
-                item = value[tonumber(key)]
-            end
-
-            if type(item) ~= "function" and type(item) ~= "userdata" then
-                table.insert(parts, EncodeString(key) .. ":" .. Encode(item, depth + 1))
-            end
-        end
-
-        return "{" .. table.concat(parts, ",") .. "}"
+    elseif kind == "table" and depth <= MAX_DEPTH then
+        return EncodeTable(value, depth)
     end
 
     return "null"
@@ -111,57 +117,58 @@ local function ReadString(text, position)
     end
 end
 
-local function ReadValue(text, position, depth, counter)
-    counter.nodes = counter.nodes + 1
+local ReadValue
 
-    if counter.nodes > MAX_NODES or depth > MAX_DEPTH then
-        Fail("too large")
+-- One `"key": value` of an object: the key, the value and the position after them.
+local function ReadMember(text, position, depth, counter)
+    if string.sub(text, position, position) ~= '"' then
+        Fail("key expected")
     end
 
+    local key
+    key, position = ReadString(text, position)
     position = SkipSpace(text, position)
-    local character = string.sub(text, position, position)
 
-    if character == '"' then
-        return ReadString(text, position)
-    elseif character == "{" then
-        local result = {}
-        position = SkipSpace(text, position + 1)
+    if string.sub(text, position, position) ~= ":" then
+        Fail("colon expected")
+    end
 
-        if string.sub(text, position, position) == "}" then
+    local item
+    item, position = ReadValue(text, position + 1, depth + 1, counter)
+    return key, item, position
+end
+
+-- An object: `position` is at its opening brace.
+local function ReadObject(text, position, depth, counter)
+    local result = {}
+    position = SkipSpace(text, position + 1)
+
+    if string.sub(text, position, position) == "}" then
+        return result, position + 1
+    end
+
+    while true do
+        local key, item
+        position = SkipSpace(text, position)
+        key, item, position = ReadMember(text, position, depth, counter)
+        result[key] = item
+        position = SkipSpace(text, position)
+
+        local separator = string.sub(text, position, position)
+
+        if separator == "}" then
             return result, position + 1
+        elseif separator ~= "," then
+            Fail("comma expected")
         end
 
-        while true do
-            position = SkipSpace(text, position)
+        position = position + 1
+    end
+end
 
-            if string.sub(text, position, position) ~= '"' then
-                Fail("key expected")
-            end
-
-            local key
-            key, position = ReadString(text, position)
-            position = SkipSpace(text, position)
-
-            if string.sub(text, position, position) ~= ":" then
-                Fail("colon expected")
-            end
-
-            local item
-            item, position = ReadValue(text, position + 1, depth + 1, counter)
-            result[key] = item
-            position = SkipSpace(text, position)
-
-            local separator = string.sub(text, position, position)
-
-            if separator == "}" then
-                return result, position + 1
-            elseif separator ~= "," then
-                Fail("comma expected")
-            end
-
-            position = position + 1
-        end
-    elseif string.sub(text, position, position + 3) == "true" then
+-- true, false, null or a number.
+local function ReadPlain(text, position)
+    if string.sub(text, position, position + 3) == "true" then
         return true, position + 4
     elseif string.sub(text, position, position + 4) == "false" then
         return false, position + 5
@@ -176,6 +183,25 @@ local function ReadValue(text, position, depth, counter)
     end
 
     return tonumber(number), position + #number
+end
+
+ReadValue = function(text, position, depth, counter)
+    counter.nodes = counter.nodes + 1
+
+    if counter.nodes > MAX_NODES or depth > MAX_DEPTH then
+        Fail("too large")
+    end
+
+    position = SkipSpace(text, position)
+    local character = string.sub(text, position, position)
+
+    if character == '"' then
+        return ReadString(text, position)
+    elseif character == "{" then
+        return ReadObject(text, position, depth, counter)
+    end
+
+    return ReadPlain(text, position)
 end
 
 -- Returns true and the value, or false and a reason.
@@ -352,40 +378,48 @@ function SN:ReadProfile(text)
     return true, data
 end
 
+-- What importing `incoming` would change in one module: { module, enabled, options }, nil when it changes nothing.
+function SN:PlanModuleImport(moduleName, incoming)
+    local settings = self:GetModuleSettings(moduleName)
+
+    if type(incoming) ~= "table" or not settings then
+        return nil
+    end
+
+    local change = { module = moduleName, options = {} }
+    local different = false
+
+    if type(incoming.enabled) == "boolean" and incoming.enabled ~= (settings.enabled ~= false) then
+        change.enabled = incoming.enabled
+        different = true
+    end
+
+    for key, value in pairs(incoming) do
+        local option = self:FindOption(moduleName, key)
+
+        if option then
+            local valid, cleaned = self:ValidateOptionValue(option, value)
+
+            if valid and cleaned ~= self:GetOption(moduleName, key) then
+                change.options[key] = cleaned
+                different = true
+            end
+        end
+    end
+
+    return different and change or nil
+end
+
 -- Works out what an import would change, without changing anything. Returns a list of
 -- { module = name, enabled = bool|nil, options = { key = value } } plus a "different game version" flag.
 function SN:PlanProfileImport(data)
     local plan = {}
 
     for _, moduleName in ipairs(self:GetToggleableModules()) do
-        local incoming = data.modules[moduleName]
-        local settings = self:GetModuleSettings(moduleName)
+        local change = self:PlanModuleImport(moduleName, data.modules[moduleName])
 
-        if type(incoming) == "table" and settings then
-            local change = { module = moduleName, options = {} }
-            local different = false
-
-            if type(incoming.enabled) == "boolean" and incoming.enabled ~= (settings.enabled ~= false) then
-                change.enabled = incoming.enabled
-                different = true
-            end
-
-            for key, value in pairs(incoming) do
-                local option = self:FindOption(moduleName, key)
-
-                if option then
-                    local valid, cleaned = self:ValidateOptionValue(option, value)
-
-                    if valid and cleaned ~= self:GetOption(moduleName, key) then
-                        change.options[key] = cleaned
-                        different = true
-                    end
-                end
-            end
-
-            if different then
-                table.insert(plan, change)
-            end
+        if change then
+            table.insert(plan, change)
         end
     end
 

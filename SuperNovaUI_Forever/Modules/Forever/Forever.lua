@@ -10,7 +10,6 @@ local ForeverModule = {}
 ForeverModule.info = {
     category = "compat",
     kind = "core",
-    order = 1,
     name = { enUS = "WoW Forever", ptBR = "WoW Forever" },
     desc = {
         enUS = "No fixes are needed yet. Fixes for the game and for other addons will show up here as modules you can turn on or off.",

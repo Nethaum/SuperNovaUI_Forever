@@ -44,6 +44,51 @@ local function Collapsed(category)
     return SN.db and SN.db.ui and SN.db.ui.collapsed[category] == true
 end
 
+local ROW_STEP = 26
+
+-- A category row: its name, folded or open.
+local function ShowCategoryRow(panel, index, y, category, collapsed)
+    local header = AcquireRow(panel, index)
+
+    header:ClearAllPoints()
+    header:SetPoint("TOPLEFT", panel.listContent, "TOPLEFT", 0, -y)
+    header.dot:Hide()
+    header.tooltip = nil
+    header.label:ClearAllPoints()
+    header.label:SetPoint("LEFT", header, "LEFT", 8, 0)
+    header.label:SetText((collapsed and "+  " or "-  ") .. category.name)
+    header.label:SetTextColor(unpack(W.colors.accent))
+    header:SetSelected(false)
+    header:SetScript("OnClick", function()
+        SN.db.ui.collapsed[category.id] = not Collapsed(category.id) or nil
+        SN:RefreshList()
+    end)
+end
+
+-- A module row: status dot, name, tooltip; a click selects it.
+local function ShowModuleRow(panel, index, y, moduleName)
+    local row = AcquireRow(panel, index)
+    local status = SN:GetModuleStatus(moduleName)
+
+    row:ClearAllPoints()
+    row:SetPoint("TOPLEFT", panel.listContent, "TOPLEFT", 12, -y)
+    row:SetWidth(ROW_WIDTH - 12)
+    row.dot:Show()
+    W.SetColor(row.dot, STATUS_DOT[status] or W.colors.muted)
+    row.label:ClearAllPoints()
+    row.label:SetPoint("LEFT", row, "LEFT", 24, 0)
+    row.label:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+    row.label:SetText(SN:GetModuleDisplayName(moduleName))
+    row.label:SetTextColor(unpack(status == "active" and W.colors.text or W.colors.muted))
+    row:SetSelected(panel.selected == moduleName)
+    row.tooltip = function()
+        return SN:GetModuleDisplayName(moduleName), SN:GetModuleTooltipLines(moduleName)
+    end
+    row:SetScript("OnClick", function()
+        SN:SelectModule(moduleName)
+    end)
+end
+
 function SN:RefreshList()
     local panel = self.panel
 
@@ -65,48 +110,14 @@ function SN:RefreshList()
         local collapsed = Collapsed(category.id) and not filtering
 
         index = index + 1
-        local header = AcquireRow(panel, index)
-        header:ClearAllPoints()
-        header:SetPoint("TOPLEFT", panel.listContent, "TOPLEFT", 0, -y)
-        header.dot:Hide()
-        header.tooltip = nil
-        header.label:ClearAllPoints()
-        header.label:SetPoint("LEFT", header, "LEFT", 8, 0)
-        header.label:SetText((collapsed and "+  " or "-  ") .. category.name)
-        header.label:SetTextColor(unpack(W.colors.accent))
-        header:SetSelected(false)
-        header:SetScript("OnClick", function()
-            self.db.ui.collapsed[category.id] = not Collapsed(category.id) or nil
-            self:RefreshList()
-        end)
-        y = y + 26
+        ShowCategoryRow(panel, index, y, category, collapsed)
+        y = y + ROW_STEP
 
-        if not collapsed then
-            for _, moduleName in ipairs(category.modules) do
-                index = index + 1
-                local row = AcquireRow(panel, index)
-                local status = self:GetModuleStatus(moduleName)
-
-                row:ClearAllPoints()
-                row:SetPoint("TOPLEFT", panel.listContent, "TOPLEFT", 12, -y)
-                row:SetWidth(ROW_WIDTH - 12)
-                row.dot:Show()
-                W.SetColor(row.dot, STATUS_DOT[status] or W.colors.muted)
-                row.label:ClearAllPoints()
-                row.label:SetPoint("LEFT", row, "LEFT", 24, 0)
-                row.label:SetPoint("RIGHT", row, "RIGHT", -6, 0)
-                row.label:SetText(self:GetModuleDisplayName(moduleName))
-                row.label:SetTextColor(unpack(status == "active" and W.colors.text or W.colors.muted))
-                row:SetSelected(panel.selected == moduleName)
-                row.tooltip = function()
-                    return self:GetModuleDisplayName(moduleName), self:GetModuleTooltipLines(moduleName)
-                end
-                row:SetScript("OnClick", function()
-                    self:SelectModule(moduleName)
-                end)
-                table.insert(panel.visible, moduleName)
-                y = y + 26
-            end
+        for _, moduleName in ipairs(collapsed and {} or category.modules) do
+            index = index + 1
+            ShowModuleRow(panel, index, y, moduleName)
+            table.insert(panel.visible, moduleName)
+            y = y + ROW_STEP
         end
     end
 
@@ -155,6 +166,24 @@ function SN:MoveSelection(step)
     self:SelectModule(visible[target])
 end
 
+-- The page of a module, drawn once: its own BuildPage, or the default page made from its options.
+local function BuildPage(panel, moduleName, info)
+    local frame = CreateFrame("Frame", nil, panel.pageContent)
+    frame:SetSize(PAGE_WIDTH, 10)
+    frame:SetPoint("TOPLEFT", panel.pageContent, "TOPLEFT", 0, 0)
+
+    local flow = W.NewFlow(frame, PAGE_WIDTH)
+
+    if info.BuildPage then
+        info.BuildPage(SN.modules[moduleName], flow)
+    else
+        SN:BuildDefaultPage(moduleName, flow)
+    end
+
+    frame:SetHeight(flow:Height())
+    return { frame = frame, flow = flow }
+end
+
 function SN:ShowPage(moduleName)
     local panel = self.panel
     local info = self:GetInfo(moduleName)
@@ -167,26 +196,9 @@ function SN:ShowPage(moduleName)
         panel.currentPage.frame:Hide()
     end
 
-    local page = panel.pages[moduleName]
+    local page = panel.pages[moduleName] or BuildPage(panel, moduleName, info)
 
-    if not page then
-        local frame = CreateFrame("Frame", nil, panel.pageContent)
-        frame:SetSize(PAGE_WIDTH, 10)
-        frame:SetPoint("TOPLEFT", panel.pageContent, "TOPLEFT", 0, 0)
-
-        local flow = W.NewFlow(frame, PAGE_WIDTH)
-
-        if info.BuildPage then
-            info.BuildPage(self.modules[moduleName], flow)
-        else
-            self:BuildDefaultPage(moduleName, flow)
-        end
-
-        frame:SetHeight(flow:Height())
-        page = { frame = frame, flow = flow }
-        panel.pages[moduleName] = page
-    end
-
+    panel.pages[moduleName] = page
     page.frame:Show()
     page.flow:Refresh()
     panel.currentPage = page
@@ -253,58 +265,61 @@ function SN:RebuildPanel()
     self:SelectModule(panel.selected or "general")
 end
 
-function SN:BuildPanel()
-    if self.panel then
-        return self.panel
+local function HandleKey(panel, frame, key)
+    local handled = false
+
+    if key == "UP" or key == "DOWN" then
+        SN:MoveSelection(key == "UP" and -1 or 1)
+        handled = true
+    elseif key == "F" and IsControlKeyDown and IsControlKeyDown() then
+        panel.search:SetFocus()
+        handled = true
     end
 
+    -- keys the window does not use must still reach the game (movement, chat, ...)
+    if not (InCombatLockdown and InCombatLockdown()) then
+        frame:SetPropagateKeyboardInput(not handled)
+    end
+end
+
+-- The frame: movable, closes with Escape, with the sky behind everything but the page.
+local function NewPanelFrame()
     W.colors.accentHex = "|cff38bdf8"
 
-    local panel = W.NewFrame(UIParent, self.config.panelName)
+    local panel = W.NewFrame(UIParent, SN.config.panelName)
     panel:SetSize(WIDTH, HEIGHT)
-    self:RestorePanelPosition(panel)
+    SN:RestorePanelPosition(panel)
     panel:SetFrameStrata("DIALOG")
     panel:SetMovable(true)
     panel:EnableMouse(true)
     panel:SetClampedToScreen(true)
     panel:RegisterForDrag("LeftButton")
-    panel:SetScript("OnDragStart", function(self)
-        self:StartMoving()
+    panel:SetScript("OnDragStart", function(frame)
+        frame:StartMoving()
     end)
     panel:SetScript("OnDragStop", function(frame)
         frame:StopMovingOrSizing()
-        self:SavePanelPosition(frame)
+        SN:SavePanelPosition(frame)
     end)
     panel:EnableKeyboard(true)
     panel:SetScript("OnKeyDown", function(frame, key)
-        local handled = false
-
-        if key == "UP" or key == "DOWN" then
-            self:MoveSelection(key == "UP" and -1 or 1)
-            handled = true
-        elseif key == "F" and IsControlKeyDown and IsControlKeyDown() then
-            panel.search:SetFocus()
-            handled = true
-        end
-
-        -- keys the window does not use must still reach the game (movement, chat, ...)
-        if not (InCombatLockdown and InCombatLockdown()) then
-            frame:SetPropagateKeyboardInput(not handled)
-        end
+        HandleKey(panel, frame, key)
     end)
     W.Backdrop(panel, W.colors.background, W.colors.border)
-    -- the sky: stars everywhere except behind the page (text) on the right
     W.Stars(panel, 90, 20260, { LEFT_WIDTH + 30, 46, WIDTH - 16, HEIGHT - 16 - BANNER_HEIGHT })
     panel:Hide()
 
     if UISpecialFrames then
-        table.insert(UISpecialFrames, self.config.panelName)
+        table.insert(UISpecialFrames, SN.config.panelName)
     end
 
     panel.rows = {}
     panel.pages = {}
     panel.filter = ""
+    return panel
+end
 
+local function BuildHeader(panel)
     panel.icon = panel:CreateTexture(nil, "ARTWORK")
     panel.icon:SetSize(24, 24)
     panel.icon:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -10)
@@ -323,24 +338,23 @@ function SN:BuildPanel()
         panel:Hide()
     end)
     close:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -10)
+end
 
-    -- Left column: search and the tree.
+local function BuildSearchBox(panel)
     local search = CreateFrame("EditBox", nil, panel, BackdropTemplateMixin and "BackdropTemplate" or nil)
     search:SetSize(LEFT_WIDTH - 16, 24)
     search:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -46)
     search:SetAutoFocus(false)
     search:SetFontObject(W.fonts.body)
-    search:SetTextInsets(8, 8, 0, 0)
+    search:SetTextInsets(W.SEARCH_INSET, W.CLEAR_INSET, 0, 0)
     W.Backdrop(search, W.colors.panel, W.colors.border)
-
-    panel.placeholder = W.Text(search, "GameFontDisable", "", W.colors.muted)
-    panel.placeholder:SetPoint("LEFT", search, "LEFT", 8, 0)
 
     search:SetScript("OnTextChanged", function(box)
         panel.filter = box:GetText() or ""
-        panel.placeholder:SetShown(panel.filter == "")
-        self:RefreshList()
+        SN:RefreshList()
     end)
+    W.AddClearButton(search, search)
+    panel.placeholder = W.AddSearchHint(search, search)
     search:SetScript("OnEscapePressed", function(box)
         box:SetText("")
         box:ClearFocus()
@@ -352,13 +366,16 @@ function SN:BuildPanel()
         key = string.upper(key or "")
 
         if key == "UP" or key == "DOWN" then
-            self:MoveSelection(key == "UP" and -1 or 1)
+            SN:MoveSelection(key == "UP" and -1 or 1)
         end
     end)
     panel.search = search
+end
 
+-- The left column below the search box: the scrolling tree, its "nothing found" text, and the line that divides it from the page.
+local function BuildList(panel)
     panel.listScroll, panel.listContent = W.ScrollArea(panel, LEFT_WIDTH - 16)
-    panel.listScroll:SetPoint("TOPLEFT", search, "BOTTOMLEFT", 0, -10)
+    panel.listScroll:SetPoint("TOPLEFT", panel.search, "BOTTOMLEFT", 0, -10)
     panel.listScroll:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 16, 16 + BANNER_HEIGHT)
     panel.listScroll:SetWidth(LEFT_WIDTH - 16)
 
@@ -372,13 +389,16 @@ function SN:BuildPanel()
     divider:SetPoint("TOPLEFT", panel, "TOPLEFT", LEFT_WIDTH + 14, -46)
     divider:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", LEFT_WIDTH + 14, 16)
     W.SetColor(divider, W.colors.border)
+end
 
-    -- Right column: the page.
+local function BuildPageArea(panel)
     panel.pageScroll, panel.pageContent = W.ScrollArea(panel, PAGE_WIDTH)
     panel.pageScroll:SetPoint("TOPLEFT", panel, "TOPLEFT", LEFT_WIDTH + 30, -46)
     panel.pageScroll:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -16, 16 + BANNER_HEIGHT)
+end
 
-    -- Bottom banner: shown when a change needs a reload.
+-- The bottom banner, shown when a change needs a reload.
+local function BuildBanner(panel)
     local banner = W.NewFrame(panel)
     banner:SetHeight(BANNER_HEIGHT - 6)
     banner:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 16, 14)
@@ -392,6 +412,20 @@ function SN:BuildPanel()
     panel.bannerButton:SetPoint("RIGHT", banner, "RIGHT", -6, 0)
     banner:Hide()
     panel.banner = banner
+end
+
+function SN:BuildPanel()
+    if self.panel then
+        return self.panel
+    end
+
+    local panel = NewPanelFrame()
+
+    BuildHeader(panel)
+    BuildSearchBox(panel)
+    BuildList(panel)
+    BuildPageArea(panel)
+    BuildBanner(panel)
 
     panel:SetScript("OnShow", function()
         self:RefreshPanel()

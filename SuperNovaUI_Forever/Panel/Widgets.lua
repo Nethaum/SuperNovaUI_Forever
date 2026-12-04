@@ -157,6 +157,23 @@ function W.Text(parent, template, text, color)
     return label
 end
 
+local function PaintButton(button, selected, hovered)
+    if not button.SetBackdropColor then
+        return
+    end
+
+    button:SetBackdropColor(unpack((hovered and W.colors.hover) or (selected and W.colors.selected) or W.colors.panel))
+end
+
+local function SetButtonSelected(button, selected)
+    button.selected = selected
+
+    if button.SetBackdropColor then
+        PaintButton(button, selected)
+        button:SetBackdropBorderColor(unpack(selected and W.colors.accent or W.colors.border))
+    end
+end
+
 -- A button with a flat look. Returns the button; button.label is its text.
 function W.Button(parent, text, width, height, onClick)
     local button = CreateFrame("Button", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
@@ -173,17 +190,11 @@ function W.Button(parent, text, width, height, onClick)
     end
 
     button:SetScript("OnEnter", function(self)
-        if self.SetBackdropColor and not self.selected then
-            self:SetBackdropColor(unpack(W.colors.hover))
-        end
-
+        PaintButton(self, self.selected, not self.selected)
         W.ShowTooltip(self)
     end)
     button:SetScript("OnLeave", function(self)
-        if self.SetBackdropColor then
-            self:SetBackdropColor(unpack(self.selected and W.colors.selected or W.colors.panel))
-        end
-
+        PaintButton(self, self.selected)
         W.HideTooltip()
     end)
 
@@ -191,14 +202,7 @@ function W.Button(parent, text, width, height, onClick)
         button:SetScript("OnClick", onClick)
     end
 
-    function button:SetSelected(selected)
-        self.selected = selected
-        if self.SetBackdropColor then
-            self:SetBackdropColor(unpack(selected and W.colors.selected or W.colors.panel))
-            self:SetBackdropBorderColor(unpack(selected and W.colors.accent or W.colors.border))
-        end
-    end
-
+    button.SetSelected = SetButtonSelected
     return button
 end
 
@@ -275,10 +279,8 @@ function W.Choice(parent, values, get, set)
 end
 
 -- A horizontal slider with its value written next to it.
-function W.Slider(parent, option, get, set)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(22)
-
+-- The bar and the handle of a slider drawn flat.
+local function NewSliderBar(row, option)
     local slider = CreateFrame("Slider", nil, row)
     slider:SetOrientation("HORIZONTAL")
     slider:SetSize(180, 14)
@@ -299,6 +301,14 @@ function W.Slider(parent, option, get, set)
         thumb:SetVertexColor(unpack(W.colors.accent))
     end
 
+    return slider
+end
+
+function W.Slider(parent, option, get, set)
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetHeight(22)
+
+    local slider = NewSliderBar(row, option)
     local valueText = W.Text(row, "GameFontHighlight", "")
     valueText:SetPoint("LEFT", slider, "RIGHT", 10, 0)
     row.valueText = valueText
@@ -327,20 +337,15 @@ function W.Slider(parent, option, get, set)
 end
 
 -- A scrolling area: returns the scroll frame and the content frame to put things in.
-function W.ScrollArea(parent, width)
-    local scroll = CreateFrame("ScrollFrame", nil, parent)
-    local content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(width, 10)
-    scroll:SetScrollChild(content)
-    scroll:EnableMouseWheel(true)
-
+-- The thin bar at the right edge that shows how far a scroll frame is scrolled; returns the function that redraws it.
+local function NewScrollBar(scroll)
     local bar = scroll:CreateTexture(nil, "OVERLAY")
     bar:SetWidth(3)
     bar:SetPoint("TOPRIGHT", scroll, "TOPRIGHT", 0, 0)
     W.SetColor(bar, W.colors.border)
     bar:Hide()
 
-    local function UpdateBar()
+    return function()
         local range = scroll:GetVerticalScrollRange() or 0
         local height = scroll:GetHeight() or 1
 
@@ -356,6 +361,16 @@ function W.ScrollArea(parent, width)
         bar:SetPoint("TOPRIGHT", scroll, "TOPRIGHT", 0, -offset)
         bar:Show()
     end
+end
+
+function W.ScrollArea(parent, width)
+    local scroll = CreateFrame("ScrollFrame", nil, parent)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(width, 10)
+    scroll:SetScrollChild(content)
+    scroll:EnableMouseWheel(true)
+
+    local UpdateBar = NewScrollBar(scroll)
 
     scroll:SetScript("OnMouseWheel", function(self, delta)
         local range = self:GetVerticalScrollRange() or 0
@@ -378,21 +393,104 @@ function W.ScrollArea(parent, width)
     return scroll, content
 end
 
+-- What every text box shares: an "x" that empties it (shown only while it holds text) and, for a box that searches by name,
+-- a magnifier and the word "Search" while it is empty.
+local MAGNIFIER_TEXTURE = "Interface\Common\UI-Searchbox-Icon"
+local CLEAR_TEXTURE = "Interface\FriendsFrame\ClearBroadcastIcon"
+local ICON_SIZE, ICON_MARGIN = 14, 8
+local SEARCH_INSET = ICON_MARGIN + ICON_SIZE + 6 -- where the text starts in a search box
+local CLEAR_INSET = ICON_MARGIN + ICON_SIZE + 4   -- how far from the right edge the text stops
+local DIM, BRIGHT = 0.6, 1
+W.SEARCH_INSET, W.CLEAR_INSET = SEARCH_INSET, CLEAR_INSET
+
+-- Runs `handler` whenever the text changes, after any handler the box already has.
+local function WatchText(edit, handler)
+    local previous = edit:GetScript("OnTextChanged")
+
+    edit:SetScript("OnTextChanged", function(self, ...)
+        if previous then
+            previous(self, ...)
+        end
+
+        handler(self)
+    end)
+end
+
+local function IsSingleLine(box)
+    return (box:GetHeight() or 0) <= 40
+end
+
+function W.AddClearButton(box, edit)
+    local clear = CreateFrame("Button", nil, box)
+    clear:SetSize(ICON_SIZE, ICON_SIZE)
+
+    if IsSingleLine(box) then
+        clear:SetPoint("RIGHT", box, "RIGHT", -ICON_MARGIN, 0)
+    else
+        clear:SetPoint("TOPRIGHT", box, "TOPRIGHT", -ICON_MARGIN, -ICON_MARGIN)
+    end
+
+    local icon = clear:CreateTexture(nil, "OVERLAY")
+    icon:SetAllPoints(clear)
+    icon:SetTexture(CLEAR_TEXTURE)
+    icon:SetAlpha(DIM)
+
+    clear:SetScript("OnEnter", function() icon:SetAlpha(BRIGHT) end)
+    clear:SetScript("OnLeave", function() icon:SetAlpha(DIM) end)
+    clear:SetScript("OnClick", function()
+        edit:SetText("")
+        edit:SetFocus()
+    end)
+
+    local function ShowWhenFilled()
+        clear:SetShown((edit:GetText() or "") ~= "")
+    end
+
+    WatchText(edit, ShowWhenFilled)
+    ShowWhenFilled()
+    box.clearButton = clear
+    return clear
+end
+
+-- The magnifier and the word shown while the box is empty. Returns the word (a FontString), so the page can set its text.
+function W.AddSearchHint(box, edit)
+    local magnifier = box:CreateTexture(nil, "OVERLAY")
+    magnifier:SetSize(ICON_SIZE, ICON_SIZE)
+    magnifier:SetPoint(IsSingleLine(box) and "LEFT" or "TOPLEFT", box, IsSingleLine(box) and "LEFT" or "TOPLEFT", ICON_MARGIN, IsSingleLine(box) and 0 or -ICON_MARGIN)
+    magnifier:SetTexture(MAGNIFIER_TEXTURE)
+    magnifier:SetAlpha(DIM)
+
+    local hint = W.Text(box, "GameFontDisable", "", W.colors.muted)
+    hint:SetPoint("LEFT", magnifier, "RIGHT", 6, 0)
+
+    local function ShowWhenEmpty()
+        hint:SetShown((edit:GetText() or "") == "")
+    end
+
+    WatchText(edit, ShowWhenEmpty)
+    ShowWhenEmpty()
+    box.searchHint = hint
+    return hint
+end
+
 -- Text box with room for several lines. Returns the box (a Frame) and its edit box.
-function W.MultiLineBox(parent, width, height)
+-- options.search: a box that looks something up by name (magnifier and "Search" while empty); every box has the "x".
+function W.MultiLineBox(parent, width, height, options)
+    local search = options and options.search
+    local leftInset = search and SEARCH_INSET or 6
     local box = W.NewFrame(parent)
     box:SetSize(width, height)
     W.Backdrop(box, W.colors.background, W.colors.border)
 
     local scroll = CreateFrame("ScrollFrame", nil, box)
-    scroll:SetPoint("TOPLEFT", box, "TOPLEFT", 6, -6)
-    scroll:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -6, 6)
+    scroll:SetPoint("TOPLEFT", box, "TOPLEFT", leftInset, -6)
+    scroll:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -CLEAR_INSET, 6)
 
     local edit = CreateFrame("EditBox", nil, scroll)
     edit:SetMultiLine(true)
     edit:SetAutoFocus(false)
     edit:SetFontObject(W.fonts.body)
-    edit:SetWidth(width - 14)
+    edit:SetWidth(width - leftInset - CLEAR_INSET)
     edit:SetScript("OnEscapePressed", function(self)
         self:ClearFocus()
     end)
@@ -407,73 +505,80 @@ function W.MultiLineBox(parent, width, height)
         edit:SetFocus()
     end)
 
+    W.AddClearButton(box, edit)
+
+    if search then
+        W.AddSearchHint(box, edit):SetText(SN:T("search"))
+    end
+
     return box, edit
 end
 
 -- Stacks things top to bottom inside a frame and remembers what has to be refreshed when the state changes.
+local Flow = {}
+Flow.__index = Flow
+
+function Flow:Place(frame, height, gap, indent)
+    frame:ClearAllPoints()
+    frame:SetPoint("TOPLEFT", self.parent, "TOPLEFT", indent or 0, -self.y)
+    self.y = self.y + height + (gap or 10)
+end
+
+function Flow:Header(text)
+    self.y = self.y + 6
+    local label = W.Text(self.parent, "GameFontNormalLarge", text, W.colors.accent)
+    self:Place(label, 20, 8)
+    return label
+end
+
+function Flow:Text(text, color, template, indent)
+    local label = W.Text(self.parent, template or "GameFontHighlight", text, color)
+    label:SetWidth(self.width - (indent or 0))
+    label:SetWordWrap(true)
+    self:Place(label, label:GetStringHeight() or 14, 10, indent)
+    return label
+end
+
+function Flow:Add(widget, height, gap, refresh)
+    self:Place(widget, height or widget:GetHeight() or 24, gap or 10)
+
+    if refresh then
+        table.insert(self.refreshers, refresh)
+    elseif widget.Refresh then
+        table.insert(self.refreshers, function()
+            widget:Refresh()
+        end)
+    end
+
+    return widget
+end
+
+function Flow:Buttons(definitions)
+    local row = CreateFrame("Frame", nil, self.parent)
+    row:SetSize(self.width, 26)
+    local x = 0
+
+    for _, definition in ipairs(definitions) do
+        local button = W.Button(row, definition.text, definition.width or 150, 26, definition.onClick)
+        button:SetPoint("LEFT", row, "LEFT", x, 0)
+        x = x + button:GetWidth() + 8
+        row[definition.id or definition.text] = button
+    end
+
+    self:Place(row, 26, 12)
+    return row
+end
+
+function Flow:Refresh()
+    for _, callback in ipairs(self.refreshers) do
+        callback()
+    end
+end
+
+function Flow:Height()
+    return self.y
+end
+
 function W.NewFlow(parent, width)
-    local flow = { parent = parent, width = width, y = 0, refreshers = {} }
-
-    function flow:Place(frame, height, gap, indent)
-        frame:ClearAllPoints()
-        frame:SetPoint("TOPLEFT", self.parent, "TOPLEFT", indent or 0, -self.y)
-        self.y = self.y + height + (gap or 10)
-    end
-
-    function flow:Header(text)
-        self.y = self.y + 6
-        local label = W.Text(self.parent, "GameFontNormalLarge", text, W.colors.accent)
-        self:Place(label, 20, 8)
-        return label
-    end
-
-    function flow:Text(text, color, template, indent)
-        local label = W.Text(self.parent, template or "GameFontHighlight", text, color)
-        label:SetWidth(self.width - (indent or 0))
-        label:SetWordWrap(true)
-        self:Place(label, label:GetStringHeight() or 14, 10, indent)
-        return label
-    end
-
-    function flow:Add(widget, height, gap, refresh)
-        self:Place(widget, height or widget:GetHeight() or 24, gap or 10)
-
-        if refresh then
-            table.insert(self.refreshers, refresh)
-        elseif widget.Refresh then
-            table.insert(self.refreshers, function()
-                widget:Refresh()
-            end)
-        end
-
-        return widget
-    end
-
-    function flow:Buttons(definitions)
-        local row = CreateFrame("Frame", nil, self.parent)
-        row:SetSize(self.width, 26)
-        local x = 0
-
-        for _, definition in ipairs(definitions) do
-            local button = W.Button(row, definition.text, definition.width or 150, 26, definition.onClick)
-            button:SetPoint("LEFT", row, "LEFT", x, 0)
-            x = x + button:GetWidth() + 8
-            row[definition.id or definition.text] = button
-        end
-
-        self:Place(row, 26, 12)
-        return row
-    end
-
-    function flow:Refresh()
-        for _, callback in ipairs(self.refreshers) do
-            callback()
-        end
-    end
-
-    function flow:Height()
-        return self.y
-    end
-
-    return flow
+    return setmetatable({ parent = parent, width = width, y = 0, refreshers = {} }, Flow)
 end

@@ -7,9 +7,10 @@ local addonName, SN = ...
     the profession window open, a small box below it says how far the goal is and what to do next, by the cheapest way.
 
     The module is made of small files, loaded in this order (see the .toc):
-      GoalPlan     the maths of the cheapest path (prices, steps); WoW Forever only, the one with recipe data
+      GoalPlan     the maths of the cheapest path (prices, steps); knows nothing about the game's windows
       GoalStore    what is saved, per profession id (never the translated name)
       GoalGame     what the game says: the open window, the professions, the recipes, the merchant
+      GoalLive     the recipes of the open window as plan data, where the addon has no recipe data (Retail)
       GoalRecipes  the recipe lists, the level a recipe needs, the range a goal may have
       GoalPage     the settings page
       GoalReport   the summary and the text of the box and of the chat
@@ -267,11 +268,11 @@ local function PrintPlan(summary)
 
         local lines = Goals.FullPlanLines(summary.plan)
 
-        if #lines == 0 and not Goals:HasRecipeData() then
-            SN:Print(L("The cheapest-way plan is not available in this game version yet.",
-                "O plano do caminho mais barato ainda não existe nesta versão do jogo."))
-        elseif #lines == 0 then
+        if #lines == 0 and Goals:HasRecipeData() then
             SN:Print(L("No recipe list knows this profession.", "Nenhuma lista de receitas conhece esta profissão."))
+        elseif #lines == 0 then
+            SN:Print(L("No plan: the open window lists no recipe the game says can raise this skill.",
+                "Sem plano: a janela aberta não lista nenhuma receita que o jogo diga que sobe esta habilidade."))
         end
 
         PrintLines(lines)
@@ -324,7 +325,6 @@ end
 Goals.info = {
     category = "tools",
     kind = "feature",
-    order = 3,
     name = { enUS = "Profession goal", ptBR = "Meta de profissão" },
     desc = {
         enUS = "Set a target level for any profession. With its window open, a box shows how many points are left and the recipe that raises your level now, using what is in your bags.",

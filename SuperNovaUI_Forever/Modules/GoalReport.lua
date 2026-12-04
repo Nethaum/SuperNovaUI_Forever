@@ -15,12 +15,10 @@ local addonName, SN = ...
 local Goals = SN.ProfessionGoal
 local L, Clean, SpellName = Goals.L, Goals.Clean, Goals.SpellName
 local TIER_NAMES = Goals.TIER_NAMES
-local Plan = SN.GoalPlan -- only where the game has recipe data (WoW Forever)
+local Plan = SN.GoalPlan
 
-if Plan then
-    Plan.GetSeen = function()
-        return Goals:GetVendorSeen()
-    end
+Plan.GetSeen = function()
+    return Goals:GetVendorSeen()
 end
 
 -- The plan ------------------------------------------------------------------------------------------------------------
@@ -39,21 +37,39 @@ end
 
 local PLAN_CACHE_SECONDS = 60
 
--- The plan for a goal, or nil when no list knows the profession. Kept for a minute (prices move slowly, the maths is not free).
-function Goals:GetPlan(profession, skill, goal)
-    local entry = Plan and self:FindProfessionEntry(profession)
+-- The recipes to plan with: the data of this addon when it has the profession, else the recipes of the open window (an
+-- estimate). Returns the entry and whether it is an estimate; nil when there is nothing to plan with.
+function Goals:PlanEntry(profession)
+    local entry = self:FindProfessionEntry(profession)
 
-    if not entry then
-        return nil
+    if entry then
+        return entry, false
     end
 
+    local live = self:ReadLiveEntry()
+    return live, live ~= nil
+end
+
+-- The plan for a goal, or nil when there is nothing to plan with. Kept for a minute (prices move slowly, the maths is not free).
+function Goals:GetPlan(profession, skill, goal)
     local cacheKey = table.concat({ profession, math.floor(skill), goal, math.floor(GetTime() / PLAN_CACHE_SECONDS) }, "|")
 
     if self.planCache and self.planCache.key == cacheKey then
         return self.planCache.plan
     end
 
+    local entry, estimate = self:PlanEntry(profession)
+
+    if not entry then
+        return nil
+    end
+
     local plan = Plan.Build(entry, skill, goal, KnownRecipePredicate(self:GetKnownRecipes(profession)))
+
+    if plan then
+        plan.estimate = estimate
+    end
+
     self.planCache = { key = cacheKey, plan = plan }
     return plan
 end
@@ -75,6 +91,15 @@ end
 local function TotalText(plan)
     local text = Plan.Money(plan.total)
     return plan.partial and (text .. " " .. L("(incomplete)", "(incompleto)")) or text
+end
+
+local function EstimateLines(plan)
+    if not plan.estimate then
+        return {}
+    end
+
+    return { L("An estimate: each recipe is taken to give the points it gives now until it turns grey.",
+        "Uma estimativa: cada receita é tomada como dando os pontos que dá agora até ficar cinza.") }
 end
 
 local function HeadlineLines(plan)
@@ -176,6 +201,7 @@ local function ShortPlanLines(plan)
         table.insert(lines, L("Now: ", "Agora: ") .. StepText(plan.steps[1]))
     end
 
+    AppendAll(lines, EstimateLines(plan))
     AppendAll(lines, MissingPriceLines(plan))
     return lines
 end
@@ -190,6 +216,7 @@ function Goals.FullPlanLines(plan)
     AppendAll(lines, BookLines(plan))
     AppendAll(lines, StepLines(plan))
     AppendAll(lines, ShoppingLines(plan))
+    AppendAll(lines, EstimateLines(plan))
     AppendAll(lines, MissingPriceLines(plan))
     return lines
 end

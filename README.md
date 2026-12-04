@@ -32,6 +32,7 @@ Copy both folders to `World of Warcraft/_forever_/Interface/AddOns/`:
 - `/snui` - open the options panel.
 - `/snui status` - show the modules and whether they are enabled.
 - `/snui macro` - show the state of the macro by cooldown.
+- `/snui gear` - how many of your talents the gear compare counts (it adds to the tooltip of gear the value of the stats your talents make worth more and what the change is worth to your role, read from your talents, any class: one combined percentage per role, with its parts).
 - `/snui explore` - list the regions of the current zone that are still undiscovered.
 - `/snui converge` - how many elemental convergences the current zone has.
 - `/snui goal` - how far the goal of the open profession is.
@@ -44,7 +45,8 @@ Copy both folders to `World of Warcraft/_forever_/Interface/AddOns/`:
 - `SuperNovaUI_Forever/Modules/Forever/` - the WoW Forever page (no fixes yet).
 - `SuperNovaUI_Forever/Modules/CooldownMacro.lua` - Macro by cooldown (shared with Retail).
 - `SuperNovaUI_Forever/Modules/Exploration.lua` - Exploration markers (shared with Retail); `Data/Exploration.lua` is generated for this client.
-- `SuperNovaUI_Forever/Modules/Goal*.lua` - Profession goal (shared with the Retail addon, edited there), one small file per job: `GoalStore` (saved data), `GoalGame` (what the game says), `GoalRecipes` (recipe levels), `GoalPage` (settings page), `GoalReport` (summary and texts), `Goals` (box, events, command, registration); `Data/Recipes.lua` is the recipe list, made by `tools/gen-recipes.py` from VoidProf's data; `Modules/Forever/GoalPlan.lua` is the price and plan maths.
+- `SuperNovaUI_Forever/Modules/Forever/Gear*.lua` - Gear compare: `GearItems` (stats, slots), `GearEffects` (talent ranks read from the game, multipliers), `GearBuilds` (the two talent tabs, remembered per character), `GearSpec` (role and icon from the talents), `GearCharacter` (the character now and the rates), `GearValue` (what a change is worth), `GearText` (the lines), `GearCompare` (the comparison and the tooltip), `Gear` (module, report, page); `Data/StatEffects.lua` is made by `tools/gen-stat-effects.py` from the game's own tables (wago.tools).
+- `SuperNovaUI_Forever/Modules/Goal*.lua` - Profession goal (shared with the Retail addon, edited there), one small file per job: `GoalPlan` (price and plan maths), `GoalStore` (saved data), `GoalGame` (what the game says), `GoalLive` (Retail's plan data, unused here), `GoalRecipes` (recipe levels), `GoalPage` (settings page), `GoalReport` (summary and texts), `Goals` (box, events, command, registration); `Data/Recipes.lua` is the recipe list, made by `tools/gen-recipes.py` from VoidProf's data.
 - `SuperNovaUI_Forever/Modules/Forever/Convergence.lua` - Elemental Convergence markers (this addon only); `Data/Convergence.lua` holds the positions.
 - Each `.toc` exists twice (plain and `_Camelot`) because the client picks one by suffix; keep them identical.
 

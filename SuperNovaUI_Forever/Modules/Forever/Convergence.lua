@@ -711,7 +711,6 @@ end
 Convergence.info = {
     category = "interface",
     kind = "feature",
-    order = 2,
     name = { enUS = "Elemental Convergence markers", ptBR = "Marcadores de Convergência Elemental" },
     desc = {
         enUS = "Marks the elemental convergences on the world map and on the minimap, for the Skysight of the Windshaper Skyborne. Uses the point list of Skyborne Leyline & Convergence Marker (tr0tsky) when that addon is installed.",
